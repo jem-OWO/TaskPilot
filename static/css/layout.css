@@ -1,0 +1,148 @@
+/* Task Pilot 공통 레이아웃: 모바일 우선, 넓은 화면에서는 중앙 정렬 */
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: var(--weight-regular) var(--text-body) / var(--leading-body) var(--font-body);
+  word-break: keep-all;          /* 한글 어절 단위 줄바꿈 */
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 { font-family: var(--font-heading); line-height: var(--leading-tight); margin: 0; }
+a { color: var(--color-primary); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 내용 폭을 제한하고 가운데 정렬하는 공통 컨테이너 */
+.container {
+  width: 100%;
+  max-width: var(--content-max-width);
+  margin-inline: auto;
+  padding-inline: var(--space-md);
+}
+
+/* ── Header ──────────────────────────── */
+.app-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  background: rgba(248, 250, 252, 0.88);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--color-border);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.app-header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--header-height);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  color: var(--color-primary);
+  text-decoration: none;
+  font: var(--weight-bold) var(--text-headline-sm) / 1 var(--font-heading);
+  letter-spacing: -0.01em;
+}
+.brand-mark {
+  display: inline-grid;
+  place-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: var(--text-body);
+}
+.brand-mark svg { width: 1.125rem; height: 1.125rem; }
+
+/* ── Main ────────────────────────────── */
+.app-main {
+  padding-top: calc(var(--header-height) + env(safe-area-inset-top, 0px) + var(--space-lg));
+  padding-bottom: calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + var(--space-lg));
+}
+.page-stack { display: flex; flex-direction: column; gap: var(--space-lg); }
+.page-title { font-size: var(--text-headline-lg); font-weight: var(--weight-bold); letter-spacing: -0.015em; }
+.page-subtitle { margin: var(--space-xs) 0 0; color: var(--color-text-muted); font-size: var(--text-body-sm); }
+
+/* ── Bottom tab bar ──────────────────── */
+.tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  background: rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-top: 1px solid var(--color-border);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.tabbar-list {
+  display: flex;
+  justify-content: space-around;
+  align-items: stretch;
+  height: var(--tabbar-height);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+.tabbar-item { flex: 1; display: flex; }
+.tab-link {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
+  color: var(--color-text-muted);
+  font: var(--weight-semibold) var(--text-label-sm) / 1rem var(--font-body);
+  text-decoration: none;
+  transition: color var(--transition);
+}
+.tab-link svg { width: 1.5rem; height: 1.5rem; }
+.tab-link:hover { color: var(--color-text); }
+.tab-link:focus-visible { outline: none; box-shadow: inset var(--focus-ring); border-radius: var(--radius); }
+.tab-link[aria-current="page"] { color: var(--color-primary); }
+.tab-link[aria-disabled="true"] { opacity: 0.55; cursor: default; pointer-events: none; }
+
+/* ── Desktop: 중앙 정렬 앱 셸 ─────────── */
+@media (min-width: 768px) {
+  .app-main { padding-top: calc(var(--header-height) + var(--space-xl)); }
+  .tabbar {
+    left: 50%;
+    right: auto;
+    width: var(--content-max-width);
+    transform: translateX(-50%);
+    border: 1px solid var(--color-border);
+    border-bottom: 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+}

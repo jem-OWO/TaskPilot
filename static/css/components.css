@@ -1,0 +1,196 @@
+/* Task Pilot 공통 컴포넌트 (tokens.css의 변수만 사용) */
+
+/* ── Buttons ─────────────────────────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  min-height: var(--touch-target);
+  padding: 0.625rem var(--space-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font: var(--weight-medium) var(--text-label) / 1.25rem var(--font-body);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--transition), border-color var(--transition),
+    transform var(--transition), box-shadow var(--transition);
+}
+.btn:active { transform: scale(0.98); }
+.btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.btn:disabled,
+.btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; transform: none; }
+.btn[aria-disabled="true"] { pointer-events: none; }
+
+.btn-primary { background: var(--color-primary); color: var(--color-on-primary); }
+.btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); }
+
+.btn-outline { background: transparent; border-color: var(--color-border); color: var(--color-text); }
+.btn-outline:hover:not(:disabled) { background: var(--color-surface-muted); }
+
+.btn-danger { background: var(--color-urgent-text); color: #ffffff; }
+.btn-danger:hover:not(:disabled) { background: #9f1239; }
+
+.btn-sm { min-height: 2.25rem; padding: var(--space-sm) 0.75rem; }
+.btn-block { display: flex; width: 100%; }
+.btn svg { width: 1.125rem; height: 1.125rem; flex-shrink: 0; }
+
+/* ── Status badges (pill) ────────────── */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.625rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  font: var(--weight-semibold) var(--text-label-sm) / 1rem var(--font-body);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow-wrap: break-word;
+}
+.badge-todo { background: var(--color-surface-muted); color: var(--color-text-muted); border-color: var(--color-border); }
+.badge-in-progress { background: var(--color-primary-soft); color: var(--color-primary-hover); border-color: var(--color-primary-border); }
+.badge-in-progress::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  animation: badge-pulse 1.8s ease-in-out infinite;
+}
+.badge-done { background: var(--color-success-soft); color: var(--color-success-text); border-color: var(--color-success-border); }
+.badge-urgent { background: var(--color-urgent-soft); color: var(--color-urgent-text); border-color: var(--color-urgent-border); }
+
+@keyframes badge-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .badge-in-progress::before { animation: none; }
+}
+
+/* ── Card ────────────────────────────── */
+.card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-md);
+  box-shadow: var(--shadow-1);
+  transition: box-shadow var(--transition), border-color var(--transition);
+}
+.card-interactive:hover { box-shadow: var(--shadow-2); border-color: var(--color-border-strong); }
+.card-title { margin: 0; font: var(--weight-semibold) var(--text-title) / 1.625rem var(--font-body); letter-spacing: -0.01em; }
+.card-meta { margin: var(--space-xs) 0 0; color: var(--color-text-muted); font-size: var(--text-body-sm); }
+
+/* ── Form fields ─────────────────────── */
+.field { display: flex; flex-direction: column; gap: 0.375rem; }
+.field-label { font: var(--weight-medium) var(--text-label) / 1.25rem var(--font-body); color: var(--color-text); }
+.field-hint { font-size: var(--text-label-sm); color: var(--color-text-muted); }
+.field-error { font-size: var(--text-label-sm); color: var(--color-urgent-text); }
+
+.input,
+.select,
+.textarea {
+  width: 100%;
+  min-height: 2.625rem;
+  padding: 0.625rem 0.875rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  color: var(--color-text);
+  font: var(--weight-regular) var(--text-body) / 1.5rem var(--font-body);
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+.textarea { resize: vertical; min-height: 5rem; }
+.input::placeholder,
+.textarea::placeholder { color: var(--color-text-subtle); }
+.input:focus,
+.select:focus,
+.textarea:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-soft), 0 0 0 2px var(--color-primary);
+}
+.input.is-invalid,
+.select.is-invalid,
+.textarea.is-invalid { border-color: #e11d48; }
+
+/* ── Checkbox ────────────────────────── */
+.checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid var(--color-text-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  cursor: pointer;
+  transition: background-color var(--transition), border-color var(--transition);
+}
+.checkbox::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+  transform: translateY(-1px) rotate(-45deg) scale(0);
+  transition: transform var(--transition);
+}
+.checkbox:checked { background: var(--color-success); border-color: var(--color-success); }
+.checkbox:checked::after { transform: translateY(-1px) rotate(-45deg) scale(1); }
+.checkbox:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* ── Progress bar ────────────────────── */
+.progress {
+  width: 100%;
+  height: 0.5rem;
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+.progress-bar {
+  height: 100%;
+  width: 0;
+  background: var(--color-primary);
+  border-radius: inherit;
+  transition: width 300ms ease;
+}
+.progress-bar.is-complete { background: var(--color-success); }
+.progress-bar.is-urgent { background: var(--color-urgent); }
+
+/* ── Modal (기본 스타일) ──────────────── */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: none;
+  align-items: flex-end;
+  justify-content: center;
+  padding: var(--space-md);
+  background: var(--color-overlay);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+.modal-backdrop.is-open { display: flex; }
+.modal {
+  width: 100%;
+  max-width: 28rem;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  padding: var(--space-lg);
+  background: var(--color-surface);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-3);
+}
+.modal-title { margin: 0 0 var(--space-sm); font: var(--weight-semibold) var(--text-headline-sm) / 1.75rem var(--font-heading); }
+.modal-body { color: var(--color-text-muted); font-size: var(--text-body-sm); }
+.modal-actions { display: flex; gap: var(--space-sm); margin-top: var(--space-lg); }
+.modal-actions .btn { flex: 1; }
+
+@media (min-width: 768px) {
+  .modal-backdrop { align-items: center; }
+}

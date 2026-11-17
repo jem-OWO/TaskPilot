@@ -1,0 +1,87 @@
+/* Task Pilot Design Tokens
+ * Stitch "Task Pilot" Design System 기반. 모든 색상/간격/반경/그림자/타이포는 여기서만 정의합니다.
+ */
+:root {
+  /* ── Brand ─────────────────────────── */
+  --color-primary: #4f46e5;
+  --color-primary-hover: #4338ca;
+  --color-primary-soft: #eef2ff;
+  --color-primary-border: #c7d2fe;
+  --color-on-primary: #ffffff;
+
+  --color-success: #059669;
+  --color-success-text: #047857;
+  --color-success-soft: #ecfdf5;
+  --color-success-border: #a7f3d0;
+
+  --color-urgent: #f43f5e;
+  --color-urgent-text: #be123c;
+  --color-urgent-soft: #fff1f2;
+  --color-urgent-border: #fecdd3;
+
+  --color-warning: #d97706;
+  --color-warning-text: #92400e;
+  --color-warning-soft: #fef3c7;
+
+  /* ── Neutral (Slate) ───────────────── */
+  --color-bg: #f8fafc;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f1f5f9;
+  --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
+  --color-text: #0f172a;
+  --color-text-muted: #475569;
+  --color-text-subtle: #94a3b8;
+  --color-overlay: rgba(15, 23, 42, 0.35);
+
+  /* ── Typography ────────────────────── */
+  /* 외부 폰트 CDN을 쓰지 않으므로 설치된 폰트 → 시스템 폰트 순으로 폴백합니다. */
+  --font-body: "Inter", "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo",
+    "Malgun Gothic", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-heading: "Plus Jakarta Sans", var(--font-body);
+
+  --text-display: 2.25rem;
+  --text-headline-lg: 1.625rem;
+  --text-headline-md: 1.5rem;
+  --text-headline-sm: 1.25rem;
+  --text-title: 1.125rem;
+  --text-body: 1rem;
+  --text-body-sm: 0.875rem;
+  --text-label: 0.875rem;
+  --text-label-sm: 0.75rem;
+
+  --leading-tight: 1.3;
+  --leading-body: 1.55;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* ── Spacing (8pt grid) ────────────── */
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2rem;
+
+  /* ── Radius ────────────────────────── */
+  --radius-sm: 0.25rem;
+  --radius: 0.5rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.5rem;
+  --radius-full: 9999px;
+
+  /* ── Elevation ─────────────────────── */
+  --shadow-1: 0 1px 3px 0 rgba(15, 23, 42, 0.04), 0 1px 2px -1px rgba(15, 23, 42, 0.02);
+  --shadow-2: 0 4px 6px -1px rgba(15, 23, 42, 0.06), 0 2px 4px -2px rgba(15, 23, 42, 0.04);
+  --shadow-3: 0 20px 25px -5px rgba(15, 23, 42, 0.08), 0 8px 10px -6px rgba(15, 23, 42, 0.04);
+
+  /* ── Layout ────────────────────────── */
+  --header-height: 4rem;
+  --tabbar-height: 4rem;
+  --content-max-width: 36rem;
+  --touch-target: 44px;
+  --focus-ring: 0 0 0 2px var(--color-surface), 0 0 0 4px var(--color-primary);
+  --transition: 150ms ease;
+}
