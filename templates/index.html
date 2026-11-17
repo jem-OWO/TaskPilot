@@ -6,27 +6,25 @@
 {% block content %}
 <div class="page-stack">
     <section>
-        <h1 class="page-title">Task Pilot</h1>
-        <p class="page-subtitle">대학생 과제 관리 서비스 Task Pilot에 오신 것을 환영합니다!</p>
+        <h1 class="page-title">내 과제</h1>
+        <p class="page-subtitle">등록한 과제를 마감일 순으로 확인하세요.</p>
     </section>
 
-    <section class="card">
-        <h2 class="card-title">체계적인 일정 관리, 스마트한 과제 해결</h2>
-        <p class="card-meta">과제 목록과 대시보드는 다음 단계에서 연결됩니다.</p>
-        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="margin-top: var(--space-md);">
-            <div class="progress-bar"></div>
-        </div>
-    </section>
+    <div id="notice" class="alert alert-success" role="status" hidden>과제가 등록되었습니다.</div>
 
-    {# 공통 컴포넌트 확인용 미리보기. 대시보드 구현 단계에서 제거합니다. #}
-    <section class="card">
-        <h2 class="card-title">상태 배지</h2>
-        <div style="display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-md);">
-            <span class="badge badge-todo">시작 전</span>
-            <span class="badge badge-in-progress">진행 중</span>
-            <span class="badge badge-done">완료</span>
-            <span class="badge badge-urgent">D-1</span>
+    <section aria-labelledby="task-list-title">
+        <div class="section-head">
+            <h2 class="section-title" id="task-list-title">과제 목록</h2>
+            <span class="section-count" id="task-count"></span>
         </div>
+        <div id="task-state"></div>
+        <ul class="task-list" id="task-list"></ul>
     </section>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/utils.js') }}"></script>
+<script src="{{ url_for('static', filename='js/api.js') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 {% endblock %}

@@ -58,6 +58,11 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/tasks/new")
+def task_new():
+    return render_template("task_form.html")
+
+
 @app.route("/api/tasks", methods=["GET"])
 def api_get_tasks():
     return jsonify(get_tasks()), 200
