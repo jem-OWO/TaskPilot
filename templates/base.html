@@ -14,7 +14,7 @@
     {# 하위 템플릿에서 {% set active_tab = 'dashboard' %} 처럼 지정하면 해당 탭이 활성화됩니다. #}
     {% set tabs = [
         ('dashboard', '대시보드', url_for('index')),
-        ('tasks', '전체 과제', None),
+        ('tasks', '전체 과제', url_for('tasks')),
         ('new', '과제 등록', url_for('task_new')),
         ('settings', '설정', None),
     ] %}

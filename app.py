@@ -137,6 +137,11 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/tasks")
+def tasks():
+    return render_template("tasks.html")
+
+
 @app.route("/tasks/new")
 def task_new():
     return render_template("task_form.html")

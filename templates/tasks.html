@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set active_tab = 'tasks' %}
+
+{% block title %}전체 과제{% endblock %}
+
+{% block content %}
+<div class="page-stack">
+    <section>
+        <h1 class="page-title">전체 과제</h1>
+        <p class="page-subtitle">등록된 모든 과제를 상태와 마감일 기준으로 모아보세요.</p>
+    </section>
+
+    {# 다음 단계에서 검색창, 상태 필터, 정렬 컨트롤을 배치할 영역 #}
+    <section id="tasks-controls" aria-label="과제 검색 및 필터" hidden></section>
+
+    <section aria-labelledby="all-tasks-title">
+        <div class="section-head">
+            <h2 class="section-title" id="all-tasks-title">과제 목록</h2>
+            <span class="section-count" id="tasks-count"></span>
+        </div>
+        <div id="tasks-state" class="state-box">
+            <p class="state-title">전체 과제 목록 준비 중</p>
+            <p class="state-desc">다음 단계에서 검색, 상태 필터, 정렬 기능과 함께 과제 목록을 불러옵니다.</p>
+        </div>
+        <ul class="task-list" id="tasks-list"></ul>
+    </section>
+</div>
+{% endblock %}
