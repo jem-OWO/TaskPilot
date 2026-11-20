@@ -38,6 +38,24 @@
                     <dd class="detail-meta-value" id="detail-created-at"></dd>
                 </div>
             </dl>
+
+            <fieldset class="field fieldset-reset detail-status-field">
+                <legend class="field-label">진행 상태 변경</legend>
+                <div class="segmented" id="detail-status-group" aria-busy="false">
+                    <label class="segment">
+                        <input class="sr-only" type="radio" name="detail-status" value="todo">
+                        <span>시작 전</span>
+                    </label>
+                    <label class="segment">
+                        <input class="sr-only" type="radio" name="detail-status" value="in_progress">
+                        <span>진행 중</span>
+                    </label>
+                    <label class="segment">
+                        <input class="sr-only" type="radio" name="detail-status" value="done">
+                        <span>완료</span>
+                    </label>
+                </div>
+            </fieldset>
         </section>
 
         <section class="card detail-section" id="detail-requirements-section" aria-labelledby="detail-requirements-heading">

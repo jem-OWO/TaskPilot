@@ -15,10 +15,13 @@
   var taskId = page.getAttribute('data-task-id');
   var currentTask = null;
   var isSaving = false;
+  var isUpdatingStatus = false;
   var EDIT_FIELDS = ['title', 'due_date', 'due_time'];
 
   function el(id) { return document.getElementById(id); }
 
+  var statusGroup = el('detail-status-group');
+  var statusRadios = page.querySelectorAll('input[name="detail-status"]');
   var editOpenBtn = el('edit-open-btn');
   var editCancelBtn = el('edit-cancel-btn');
   var editSubmitBtn = el('edit-submit-btn');
@@ -42,12 +45,23 @@
     if (!noticeBox) return;
     noticeBox.hidden = true;
     noticeBox.textContent = '';
+    noticeBox.className = 'alert alert-success';
+    noticeBox.setAttribute('role', 'status');
   }
 
-  function showNotice(message) {
+  function showNotice(message, variant) {
     if (!noticeBox) return;
+    var type = variant === 'error' ? 'error' : 'success';
+    noticeBox.className = 'alert alert-' + type;
+    noticeBox.setAttribute('role', type === 'error' ? 'alert' : 'status');
     noticeBox.textContent = message;
     noticeBox.hidden = false;
+  }
+
+  function syncStatusRadios(status) {
+    statusRadios.forEach(function (radio) {
+      radio.checked = radio.value === status;
+    });
   }
 
   function showLoading() {
@@ -139,6 +153,8 @@
       noticeSection.hidden = true;
     }
 
+    syncStatusRadios(task.status);
+
     if (editForm) editForm.hidden = true;
     contentBox.hidden = false;
   }
@@ -192,7 +208,7 @@
   }
 
   function enterEditMode() {
-    if (!currentTask || !editForm || isSaving) return;
+    if (!currentTask || !editForm || isSaving || isUpdatingStatus) return;
     hideNotice();
     clearEditErrors();
     populateEditFormFromCurrentTask();
@@ -202,7 +218,7 @@
   }
 
   function exitEditMode() {
-    if (!editForm || isSaving) return;
+    if (!editForm || isSaving || isUpdatingStatus) return;
     clearEditErrors();
     populateEditFormFromCurrentTask();
     editForm.hidden = true;
@@ -232,7 +248,60 @@
     if (editCancelBtn) {
       editCancelBtn.disabled = value;
     }
+    if (editOpenBtn) {
+      editOpenBtn.disabled = value || isUpdatingStatus;
+    }
+    statusRadios.forEach(function (radio) {
+      radio.disabled = value || isUpdatingStatus;
+    });
   }
+
+  function setUpdatingStatus(value) {
+    isUpdatingStatus = value;
+    statusRadios.forEach(function (radio) {
+      radio.disabled = value || isSaving;
+    });
+    if (statusGroup) {
+      statusGroup.setAttribute('aria-busy', value ? 'true' : 'false');
+    }
+    if (editOpenBtn) {
+      editOpenBtn.disabled = value || isSaving;
+    }
+  }
+
+  async function handleStatusChange(event) {
+    var radio = event.target;
+    if (!radio || !radio.checked) return;
+    if (isUpdatingStatus || isSaving || !currentTask) {
+      if (currentTask) syncStatusRadios(currentTask.status);
+      return;
+    }
+    var nextStatus = radio.value;
+    if (nextStatus === currentTask.status) return;
+
+    hideNotice();
+    setUpdatingStatus(true);
+    try {
+      var updatedTask = await api.updateTask(taskId, {
+        status: nextStatus
+      });
+      renderTask(updatedTask);
+      var meta = utils.statusMeta(updatedTask.status);
+      showNotice("과제 상태가 '" + meta.label + "'(으)로 변경되었습니다.", 'success');
+    } catch (e) {
+      syncStatusRadios(currentTask.status);
+      showNotice(
+        e && e.message ? e.message : '과제 상태를 변경하지 못했습니다.',
+        'error'
+      );
+    } finally {
+      setUpdatingStatus(false);
+    }
+  }
+
+  statusRadios.forEach(function (radio) {
+    radio.addEventListener('change', handleStatusChange);
+  });
 
   if (editOpenBtn) {
     editOpenBtn.addEventListener('click', enterEditMode);
@@ -268,7 +337,7 @@
 
     editForm.addEventListener('submit', async function (event) {
       event.preventDefault();
-      if (isSaving || !currentTask) return;
+      if (isSaving || isUpdatingStatus || !currentTask) return;
 
       clearEditErrors();
       var result = utils.validateTaskForm(readEditValues());

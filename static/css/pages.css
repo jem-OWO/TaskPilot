@@ -205,6 +205,12 @@
   color: var(--color-text);
   font: var(--weight-semibold) var(--text-body-sm) / 1.375rem var(--font-body);
 }
+.detail-status-field {
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--color-border);
+}
+.segmented[aria-busy="true"] { opacity: 0.65; }
+.segment input:disabled + span { cursor: not-allowed; }
 .detail-section { display: flex; flex-direction: column; gap: var(--space-sm); }
 .detail-section-title {
   margin: 0;
