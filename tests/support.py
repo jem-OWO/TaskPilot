@@ -1,0 +1,55 @@
+"""테스트 공용 DB 격리 헬퍼.
+
+여러 테스트 모듈을 같은 Python 프로세스에서 실행하거나 실행 순서를 바꾸더라도
+테스트 간 DB 상태가 공유되지 않도록 격리합니다.
+
+- `app` 모듈은 import 시점에 `init_db()`를 실행하고 Python import 캐시에 남습니다.
+  따라서 실제 `database.db`가 아닌 임시 부트스트랩 DB 경로로 먼저 전환한 뒤 `app`을 import 합니다.
+- `IsolatedDbTestCase`는 각 테스트 메서드마다 새 임시 DB 파일과 테이블 스키마를 생성하고,
+  테스트 종료 시(성공/실패 무관) `addCleanup()`(LIFO)으로 `db.DATABASE_PATH`를 복원한 뒤
+  임시 DB 디렉터리를 삭제합니다.
+"""
+
+from __future__ import annotations
+
+import atexit
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import db  # noqa: E402
+
+REAL_DATABASE_PATH = (PROJECT_ROOT / "database.db").resolve()
+
+# app import 시 자동 실행되는 init_db()가 실제 database.db에 닿지 않도록 임시 경로로 격리
+_BOOTSTRAP_DIR = tempfile.TemporaryDirectory(prefix="taskpilot_test_boot_")
+atexit.register(_BOOTSTRAP_DIR.cleanup)
+db.DATABASE_PATH = Path(_BOOTSTRAP_DIR.name) / "bootstrap.db"
+
+import app as app_module  # noqa: E402,F401
+
+
+class IsolatedDbTestCase(unittest.TestCase):
+    """각 테스트 메서드마다 독립된 임시 SQLite DB를 제공하는 베이스 클래스."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        previous_path = db.DATABASE_PATH
+        tmp_dir = tempfile.TemporaryDirectory(prefix="taskpilot_test_")
+
+        # addCleanup은 LIFO로 실행됨: (1) db.DATABASE_PATH 복원 → (2) 임시 디렉터리 삭제
+        self.addCleanup(tmp_dir.cleanup)
+        self.addCleanup(setattr, db, "DATABASE_PATH", previous_path)
+
+        test_db_path = Path(tmp_dir.name) / "test_taskpilot.db"
+        if test_db_path.resolve() == REAL_DATABASE_PATH:
+            raise RuntimeError("테스트가 실제 database.db를 사용하려고 합니다.")
+
+        db.DATABASE_PATH = test_db_path
+        db.init_db()
+        self.db_path = test_db_path

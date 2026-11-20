@@ -4,11 +4,16 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
 
 from db import (
+    create_checklist,
     create_task,
+    delete_checklist,
     delete_task,
+    get_checklist,
+    get_checklists,
     get_task,
     get_tasks,
     init_db,
+    update_checklist,
     update_task,
 )
 from services.gemini_service import (
@@ -36,6 +41,7 @@ TASK_FIELDS = (
 )
 # title/status는 db.py에서 검증하고, 나머지 선택 텍스트 필드는 문자열 또는 null만 허용
 OPTIONAL_TEXT_FIELDS = ("course_name", "requirements", "raw_notice")
+CHECKLIST_FIELDS = ("content", "is_done")
 
 
 def _error(message, status_code):
@@ -82,6 +88,47 @@ def _parse_analyze_payload() -> str:
     if "raw_notice" not in payload:
         raise ValueError("raw_notice는 필수 항목입니다.")
     return payload["raw_notice"]
+
+
+def _parse_checklist_create_payload() -> dict:
+    """체크리스트 생성 요청 본문을 JSON 객체로 파싱하고 검증합니다."""
+    payload = request.get_json(silent=True)
+    if payload is None:
+        raise ValueError("요청 본문은 유효한 JSON이어야 합니다.")
+    if not isinstance(payload, dict):
+        raise ValueError("요청 본문은 JSON 객체여야 합니다.")
+
+    unsupported = [key for key in payload if key != "content"]
+    if unsupported:
+        raise ValueError(f"지원하지 않는 필드입니다: {', '.join(unsupported)}")
+    if "content" not in payload:
+        raise ValueError("content는 필수 항목입니다.")
+    if not isinstance(payload["content"], str) or not payload["content"].strip():
+        raise ValueError("content는 비어 있을 수 없습니다.")
+    return {"content": payload["content"].strip()}
+
+
+def _parse_checklist_update_payload() -> dict:
+    """체크리스트 수정 요청 본문을 JSON 객체로 파싱하고 검증합니다."""
+    payload = request.get_json(silent=True)
+    if payload is None:
+        raise ValueError("요청 본문은 유효한 JSON이어야 합니다.")
+    if not isinstance(payload, dict):
+        raise ValueError("요청 본문은 JSON 객체여야 합니다.")
+
+    unsupported = [key for key in payload if key not in CHECKLIST_FIELDS]
+    if unsupported:
+        raise ValueError(f"지원하지 않는 필드입니다: {', '.join(unsupported)}")
+    if not payload:
+        raise ValueError("수정할 필드가 지정되지 않았습니다.")
+
+    if "content" in payload:
+        if not isinstance(payload["content"], str) or not payload["content"].strip():
+            raise ValueError("content는 비어 있을 수 없습니다.")
+    if "is_done" in payload:
+        if not isinstance(payload["is_done"], bool):
+            raise ValueError("is_done은 boolean(true/false)이어야 합니다.")
+    return payload
 
 
 @app.route("/")
@@ -143,6 +190,62 @@ def api_delete_task(task_id):
     if not delete_task(task_id):
         return _error("과제를 찾을 수 없습니다.", 404)
     return jsonify({"message": "과제가 삭제되었습니다."}), 200
+
+
+@app.route("/api/tasks/<int:task_id>/checklists", methods=["GET"])
+def api_get_checklists(task_id):
+    if get_task(task_id) is None:
+        return _error("과제를 찾을 수 없습니다.", 404)
+    return jsonify(get_checklists(task_id)), 200
+
+
+@app.route("/api/tasks/<int:task_id>/checklists", methods=["POST"])
+def api_create_checklist(task_id):
+    try:
+        payload = _parse_checklist_create_payload()
+        checklist_id = create_checklist(task_id, payload["content"])
+    except ValueError as e:
+        return _error(str(e), 400)
+    except LookupError as e:
+        return _error(str(e), 404)
+    return jsonify(get_checklist(checklist_id)), 201
+
+
+@app.route("/api/tasks/<int:task_id>/checklists/<int:checklist_id>", methods=["PUT"])
+def api_update_checklist(task_id, checklist_id):
+    try:
+        payload = _parse_checklist_update_payload()
+    except ValueError as e:
+        return _error(str(e), 400)
+
+    if get_task(task_id) is None:
+        return _error("과제를 찾을 수 없습니다.", 404)
+
+    existing = get_checklist(checklist_id)
+    if existing is None or existing["task_id"] != task_id:
+        return _error("체크리스트 항목을 찾을 수 없습니다.", 404)
+
+    try:
+        updated = update_checklist(checklist_id, **payload)
+    except ValueError as e:
+        return _error(str(e), 400)
+    if updated is None:
+        return _error("체크리스트 항목을 찾을 수 없습니다.", 404)
+    return jsonify(updated), 200
+
+
+@app.route("/api/tasks/<int:task_id>/checklists/<int:checklist_id>", methods=["DELETE"])
+def api_delete_checklist(task_id, checklist_id):
+    if get_task(task_id) is None:
+        return _error("과제를 찾을 수 없습니다.", 404)
+
+    existing = get_checklist(checklist_id)
+    if existing is None or existing["task_id"] != task_id:
+        return _error("체크리스트 항목을 찾을 수 없습니다.", 404)
+
+    if not delete_checklist(checklist_id):
+        return _error("체크리스트 항목을 찾을 수 없습니다.", 404)
+    return jsonify({"message": "체크리스트 항목이 삭제되었습니다."}), 200
 
 
 @app.route("/api/ai/analyze-notice", methods=["POST"])

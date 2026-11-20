@@ -17,22 +17,16 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-import db  # noqa: E402
-
-# 실제 database.db를 오염시키지 않도록 app import 전에 임시 DB 경로로 격리
-_TMP_DIR = tempfile.TemporaryDirectory()
-db.DATABASE_PATH = Path(_TMP_DIR.name) / "test_taskpilot.db"
-
-import app as app_module  # noqa: E402
 from services import gemini_service  # noqa: E402
+from tests.support import IsolatedDbTestCase, app_module  # noqa: E402
 
 
 def _make_interaction(payload_dict: dict) -> SimpleNamespace:
@@ -56,10 +50,11 @@ SAMPLE_ANALYSIS = {
 }
 
 
-class GeminiNoticeAnalysisTest(unittest.TestCase):
+class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
     """POST /api/ai/analyze-notice 및 services.gemini_service Mock 단위/통합 테스트."""
 
     def setUp(self) -> None:
+        super().setUp()
         self.client = app_module.app.test_client()
 
     def test_01_normal_notice_analysis(self) -> None:
@@ -429,13 +424,11 @@ class GeminiNoticeAnalysisTest(unittest.TestCase):
         self.assertEqual(retry_cfg.backoff.exponent, 2)
 
 
-class TaskCrudRegressionTest(unittest.TestCase):
+class TaskCrudRegressionTest(IsolatedDbTestCase):
     """기존 과제 CRUD API 29개 시나리오 회귀 테스트."""
 
     def setUp(self) -> None:
-        # 매 테스트 시작 전 테이블 비우기
-        with db.get_db_context() as conn:
-            conn.execute("DELETE FROM tasks;")
+        super().setUp()
         self.client = app_module.app.test_client()
 
     def test_crud_api_all_29_scenarios(self) -> None:

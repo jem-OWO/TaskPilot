@@ -221,6 +221,138 @@ def delete_task(task_id, db_path: Optional[Union[str, Path]] = None) -> bool:
         return cur.rowcount > 0
 
 
+# 체크리스트 CRUD
+CHECKLIST_UPDATABLE_FIELDS = ("content", "is_done")
+
+
+def _validate_checklist_content(content) -> str:
+    """체크리스트 항목 내용이 비어 있지 않은 문자열인지 검증하고 공백을 제거해 반환합니다."""
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("content는 비어 있을 수 없습니다.")
+    return content.strip()
+
+
+def _validate_checklist_is_done(is_done) -> bool:
+    """is_done이 실제 Boolean(True/False)인지 엄격하게 검증합니다."""
+    if not isinstance(is_done, bool):
+        raise ValueError("is_done은 boolean(true/false)이어야 합니다.")
+    return is_done
+
+
+def _serialize_checklist(row: sqlite3.Row) -> dict:
+    """SQLite checklists 행을 API 응답용 딕셔너리(is_done은 bool)로 변환합니다."""
+    return {
+        "id": int(row["id"]),
+        "task_id": int(row["task_id"]),
+        "content": row["content"],
+        "is_done": bool(row["is_done"]),
+    }
+
+
+def get_checklists(task_id, db_path: Optional[Union[str, Path]] = None) -> list:
+    """특정 과제의 체크리스트 항목 목록을 id 오름차순으로 반환합니다."""
+    with get_db_context(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM checklists WHERE task_id = ? ORDER BY id ASC",
+            (task_id,),
+        ).fetchall()
+        return [_serialize_checklist(row) for row in rows]
+
+
+def get_checklist(
+    checklist_id, db_path: Optional[Union[str, Path]] = None
+) -> Optional[dict]:
+    """ID에 해당하는 체크리스트 항목 한 건을 반환합니다. 존재하지 않으면 None을 반환합니다."""
+    with get_db_context(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM checklists WHERE id = ?",
+            (checklist_id,),
+        ).fetchone()
+        return _serialize_checklist(row) if row else None
+
+
+def create_checklist(
+    task_id,
+    content,
+    db_path: Optional[Union[str, Path]] = None,
+) -> int:
+    """특정 과제에 새 체크리스트 항목을 추가하고 생성된 ID를 반환합니다.
+
+    Raises:
+        ValueError: content가 비어 있거나 문자열이 아닌 경우
+        LookupError: task_id에 해당하는 과제가 존재하지 않는 경우
+    """
+    content = _validate_checklist_content(content)
+
+    with get_db_context(db_path) as conn:
+        task_exists = conn.execute(
+            "SELECT 1 FROM tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        if task_exists is None:
+            raise LookupError("과제를 찾을 수 없습니다.")
+
+        cur = conn.execute(
+            "INSERT INTO checklists (task_id, content, is_done) VALUES (?, ?, 0)",
+            (task_id, content),
+        )
+        return cur.lastrowid
+
+
+def update_checklist(
+    checklist_id, *, db_path: Optional[Union[str, Path]] = None, **fields
+) -> Optional[dict]:
+    """체크리스트 항목의 전달된 필드(content, is_done)만 수정하고 최신 객체를 반환합니다.
+
+    Returns:
+        수정 성공 시 최신 체크리스트 dict, 대상 항목이 없으면 None
+
+    Raises:
+        ValueError: 허용되지 않은 필드, 빈 content, Boolean이 아닌 is_done, 수정 필드 없음
+    """
+    invalid = [name for name in fields if name not in CHECKLIST_UPDATABLE_FIELDS]
+    if invalid:
+        raise ValueError(f"수정할 수 없는 필드입니다: {', '.join(invalid)}")
+    if not fields:
+        raise ValueError("수정할 필드가 지정되지 않았습니다.")
+
+    db_fields = {}
+    if "content" in fields:
+        db_fields["content"] = _validate_checklist_content(fields["content"])
+    if "is_done" in fields:
+        db_fields["is_done"] = 1 if _validate_checklist_is_done(fields["is_done"]) else 0
+
+    # 컬럼명은 CHECKLIST_UPDATABLE_FIELDS 화이트리스트 검증 후 파라미터 바인딩
+    set_clause = ", ".join(f"{name} = ?" for name in db_fields)
+    params = list(db_fields.values()) + [checklist_id]
+
+    with get_db_context(db_path) as conn:
+        cur = conn.execute(
+            f"UPDATE checklists SET {set_clause} WHERE id = ?",
+            params,
+        )
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM checklists WHERE id = ?",
+            (checklist_id,),
+        ).fetchone()
+        return _serialize_checklist(row) if row else None
+
+
+def delete_checklist(
+    checklist_id, db_path: Optional[Union[str, Path]] = None
+) -> bool:
+    """체크리스트 항목을 삭제합니다.
+
+    Returns:
+        삭제 성공 시 True, 존재하지 않는 ID이면 False
+    """
+    with get_db_context(db_path) as conn:
+        cur = conn.execute("DELETE FROM checklists WHERE id = ?", (checklist_id,))
+        return cur.rowcount > 0
+
+
 if __name__ == "__main__":
     init_db()
     print(f"데이터베이스 초기화 완료: {DATABASE_PATH}")
