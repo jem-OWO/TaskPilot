@@ -1,4 +1,4 @@
-/* 과제 상세 화면: GET /api/tasks/<id> → 상세 정보 렌더링 (모든 사용자 데이터는 textContent로만 삽입) */
+/* 과제 상세 화면: GET /api/tasks/<id> 조회 및 PUT /api/tasks/<id> 수정 (모든 사용자 데이터는 textContent로만 삽입) */
 (function () {
   'use strict';
 
@@ -8,11 +8,24 @@
   var page = document.getElementById('task-detail-page');
   var stateBox = document.getElementById('detail-state');
   var contentBox = document.getElementById('detail-content');
+  var noticeBox = document.getElementById('detail-notice');
+  var editForm = document.getElementById('detail-edit-form');
   if (!page || !stateBox || !contentBox) return;
 
   var taskId = page.getAttribute('data-task-id');
+  var currentTask = null;
+  var isSaving = false;
+  var EDIT_FIELDS = ['title', 'due_date', 'due_time'];
 
   function el(id) { return document.getElementById(id); }
+
+  var editOpenBtn = el('edit-open-btn');
+  var editCancelBtn = el('edit-cancel-btn');
+  var editSubmitBtn = el('edit-submit-btn');
+  var editSubmitLabel = el('edit-submit-label');
+  var editBanner = el('edit-form-error');
+  var editTitleCounter = el('edit-title-counter');
+  var editRequirementsField = el('edit-requirements');
 
   function make(tag, className, text) {
     var node = document.createElement(tag);
@@ -25,8 +38,22 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
+  function hideNotice() {
+    if (!noticeBox) return;
+    noticeBox.hidden = true;
+    noticeBox.textContent = '';
+  }
+
+  function showNotice(message) {
+    if (!noticeBox) return;
+    noticeBox.textContent = message;
+    noticeBox.hidden = false;
+  }
+
   function showLoading() {
     contentBox.hidden = true;
+    if (editForm) editForm.hidden = true;
+    hideNotice();
     clear(stateBox);
     var box = make('div', 'state-box', '과제 정보를 불러오는 중...');
     box.setAttribute('role', 'status');
@@ -35,6 +62,8 @@
 
   function showNotFound(message) {
     contentBox.hidden = true;
+    if (editForm) editForm.hidden = true;
+    hideNotice();
     clear(stateBox);
     var box = make('div', 'state-box state-empty');
     box.setAttribute('role', 'alert');
@@ -48,6 +77,8 @@
 
   function showError(message) {
     contentBox.hidden = true;
+    if (editForm) editForm.hidden = true;
+    hideNotice();
     clear(stateBox);
     var box = make('div', 'state-box state-error');
     box.setAttribute('role', 'alert');
@@ -69,6 +100,7 @@
   }
 
   function renderTask(task) {
+    currentTask = task;
     clear(stateBox);
 
     var meta = utils.statusMeta(task.status);
@@ -107,7 +139,167 @@
       noticeSection.hidden = true;
     }
 
+    if (editForm) editForm.hidden = true;
     contentBox.hidden = false;
+  }
+
+  function clearEditFieldError(name) {
+    var err = el('edit-' + name + '-error');
+    if (err) { err.textContent = ''; err.hidden = true; }
+    var input = el('edit-' + name);
+    if (input) { input.classList.remove('is-invalid'); input.removeAttribute('aria-invalid'); }
+  }
+
+  function clearEditErrors() {
+    EDIT_FIELDS.forEach(clearEditFieldError);
+    if (editBanner) {
+      editBanner.hidden = true;
+      editBanner.textContent = '';
+    }
+  }
+
+  function showEditFieldError(name, message) {
+    var err = el('edit-' + name + '-error');
+    if (err) { err.textContent = message; err.hidden = false; }
+    var input = el('edit-' + name);
+    if (input) { input.classList.add('is-invalid'); input.setAttribute('aria-invalid', 'true'); }
+  }
+
+  function showEditBanner(message) {
+    if (!editBanner) return;
+    editBanner.textContent = message;
+    editBanner.hidden = false;
+    editBanner.scrollIntoView({ block: 'nearest' });
+  }
+
+  function updateEditTitleCounter() {
+    var titleInput = el('edit-title');
+    if (!titleInput || !editTitleCounter) return;
+    var len = titleInput.value.length;
+    editTitleCounter.textContent = len + '/' + utils.TITLE_MAX;
+    editTitleCounter.classList.toggle('is-over-limit', len > utils.TITLE_MAX);
+  }
+
+  function populateEditFormFromCurrentTask() {
+    if (!currentTask || !editForm) return;
+    var dueParts = utils.splitDueDate(currentTask.due_date);
+    el('edit-title').value = currentTask.title || '';
+    el('edit-course_name').value = currentTask.course_name || '';
+    el('edit-due_date').value = dueParts.due_date;
+    el('edit-due_time').value = dueParts.due_time;
+    el('edit-requirements').value = currentTask.requirements || '';
+    updateEditTitleCounter();
+  }
+
+  function enterEditMode() {
+    if (!currentTask || !editForm || isSaving) return;
+    hideNotice();
+    clearEditErrors();
+    populateEditFormFromCurrentTask();
+    contentBox.hidden = true;
+    editForm.hidden = false;
+    el('edit-title').focus();
+  }
+
+  function exitEditMode() {
+    if (!editForm || isSaving) return;
+    clearEditErrors();
+    populateEditFormFromCurrentTask();
+    editForm.hidden = true;
+    contentBox.hidden = false;
+  }
+
+  function readEditValues() {
+    return {
+      title: el('edit-title').value,
+      course_name: el('edit-course_name').value,
+      due_date: el('edit-due_date').value,
+      due_time: el('edit-due_time').value,
+      requirements: el('edit-requirements').value,
+      status: currentTask && currentTask.status ? currentTask.status : 'todo'
+    };
+  }
+
+  function setSaving(value) {
+    isSaving = value;
+    if (editSubmitBtn) {
+      editSubmitBtn.disabled = value;
+      editSubmitBtn.setAttribute('aria-busy', value ? 'true' : 'false');
+    }
+    if (editSubmitLabel) {
+      editSubmitLabel.textContent = value ? '저장 중...' : '저장';
+    }
+    if (editCancelBtn) {
+      editCancelBtn.disabled = value;
+    }
+  }
+
+  if (editOpenBtn) {
+    editOpenBtn.addEventListener('click', enterEditMode);
+  }
+
+  if (editCancelBtn) {
+    editCancelBtn.addEventListener('click', exitEditMode);
+  }
+
+  if (editForm) {
+    EDIT_FIELDS.forEach(function (name) {
+      var input = el('edit-' + name);
+      if (!input) return;
+      input.addEventListener('input', function () {
+        clearEditFieldError(name);
+      });
+    });
+
+    var editTitleInput = el('edit-title');
+    if (editTitleInput) {
+      editTitleInput.addEventListener('input', updateEditTitleCounter);
+    }
+
+    editForm.querySelectorAll('[data-requirement-chip]').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        if (!editRequirementsField) return;
+        var text = chip.getAttribute('data-requirement-chip');
+        var current = editRequirementsField.value.trim();
+        editRequirementsField.value = current ? current + '\n' + text : text;
+        editRequirementsField.focus();
+      });
+    });
+
+    editForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (isSaving || !currentTask) return;
+
+      clearEditErrors();
+      var result = utils.validateTaskForm(readEditValues());
+      var firstInvalid = EDIT_FIELDS.filter(function (name) { return result.errors[name]; })[0];
+      if (firstInvalid) {
+        EDIT_FIELDS.forEach(function (name) {
+          if (result.errors[name]) showEditFieldError(name, result.errors[name]);
+        });
+        var target = el('edit-' + firstInvalid);
+        if (target) target.focus();
+        return;
+      }
+
+      var updatePayload = {
+        title: result.payload.title,
+        course_name: result.payload.course_name,
+        due_date: result.payload.due_date,
+        requirements: result.payload.requirements
+      };
+
+      setSaving(true);
+      try {
+        var updatedTask = await api.updateTask(taskId, updatePayload);
+        renderTask(updatedTask);
+        showNotice('과제 정보가 수정되었습니다.');
+      } catch (e) {
+        showEditBanner(e && e.message ? e.message : '과제 정보를 수정하지 못했습니다.');
+      } finally {
+        setSaving(false);
+      }
+    });
   }
 
   async function load() {
