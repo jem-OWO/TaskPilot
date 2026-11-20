@@ -1,3 +1,6 @@
+import os
+
+from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
 
 from db import (
@@ -8,6 +11,14 @@ from db import (
     init_db,
     update_task,
 )
+from services.gemini_service import (
+    GeminiServiceError,
+    analyze_notice,
+    sanitize_error_message,
+)
+
+# 프로젝트 루트의 .env 환경변수 로드
+load_dotenv(override=False)
 
 app = Flask(__name__)
 
@@ -51,6 +62,26 @@ def _parse_task_payload():
         if key in payload and payload[key] is not None and not isinstance(payload[key], str):
             raise ValueError(f"{key}는 문자열 또는 null이어야 합니다.")
     return payload
+
+
+def _parse_analyze_payload() -> str:
+    """공지 분석 요청 본문을 JSON 객체로 파싱하고 raw_notice 값을 반환합니다.
+
+    Raises:
+        ValueError: 유효한 JSON 객체가 아니거나 raw_notice 필드가 누락/지원되지 않는 필드가 있는 경우
+    """
+    payload = request.get_json(silent=True)
+    if payload is None:
+        raise ValueError("요청 본문은 유효한 JSON이어야 합니다.")
+    if not isinstance(payload, dict):
+        raise ValueError("요청 본문은 JSON 객체여야 합니다.")
+
+    unsupported = [key for key in payload if key != "raw_notice"]
+    if unsupported:
+        raise ValueError(f"지원하지 않는 필드입니다: {', '.join(unsupported)}")
+    if "raw_notice" not in payload:
+        raise ValueError("raw_notice는 필수 항목입니다.")
+    return payload["raw_notice"]
 
 
 @app.route("/")
@@ -107,6 +138,22 @@ def api_delete_task(task_id):
     if not delete_task(task_id):
         return _error("과제를 찾을 수 없습니다.", 404)
     return jsonify({"message": "과제가 삭제되었습니다."}), 200
+
+
+@app.route("/api/ai/analyze-notice", methods=["POST"])
+def api_analyze_notice():
+    try:
+        raw_notice = _parse_analyze_payload()
+        result = analyze_notice(raw_notice)
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    except GeminiServiceError as e:
+        safe_msg = sanitize_error_message(
+            e.message,
+            os.environ.get("GEMINI_API_KEY"),
+        )
+        return jsonify({"success": False, "error": safe_msg}), e.status_code
+    return jsonify({"success": True, "data": result}), 200
 
 
 if __name__ == "__main__":
