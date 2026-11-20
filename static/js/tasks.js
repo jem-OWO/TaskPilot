@@ -1,6 +1,8 @@
-/* 전체 과제 화면 데이터 처리 로직: 검색·상태 필터·정렬·상태별 개수 계산 (DOM 비의존 순수 함수) */
+/* 전체 과제 화면: 순수 데이터 처리(검색·필터·정렬·집계·긴급도) + /tasks UI 연동 */
 (function (root) {
   'use strict';
+
+  var DAY_MS = 24 * 60 * 60 * 1000;
 
   var KNOWN_STATUSES = {
     todo: true,
@@ -222,6 +224,285 @@
     };
   }
 
+  /**
+   * 마감 긴급도를 판별합니다 (브라우저 현재 시각 기준).
+   * - 완료('done') 과제 또는 마감일이 없는(null/빈 값/오류) 과제: null 반환
+   * - 마감 지남(dueTs < now): { kind: 'overdue', label: '마감 지남', badgeClass: 'badge-urgent' }
+   * - 24시간 이내(0 <= dueTs - now <= 24h): { kind: 'soon', label: '마감 임박', badgeClass: 'badge-warning' }
+   * - 그 외 여유 있음: null 반환
+   */
+  function getDueUrgency(task, now) {
+    if (!task || typeof task !== 'object') return null;
+    if (task.status === 'done') return null;
+
+    var dueTs = parseDueTimestamp(task.due_date);
+    if (dueTs === null) return null;
+
+    var nowMs = now instanceof Date
+      ? now.getTime()
+      : (typeof now === 'number' && Number.isFinite(now) ? now : Date.now());
+    var diff = dueTs - nowMs;
+
+    if (diff < 0) {
+      return { kind: 'overdue', label: '마감 지남', badgeClass: 'badge-urgent' };
+    }
+    if (diff <= DAY_MS) {
+      return { kind: 'soon', label: '마감 임박', badgeClass: 'badge-warning' };
+    }
+    return null;
+  }
+
+  /* ── /tasks 화면 UI 컨트롤러 ───────────────────────────── */
+  function initTasksPage() {
+    if (typeof document === 'undefined') return;
+
+    var listEl = document.getElementById('tasks-list');
+    var stateEl = document.getElementById('tasks-state');
+    if (!listEl || !stateEl) return;
+
+    var api = root.TaskPilot && root.TaskPilot.api;
+    var utils = root.TaskPilot && root.TaskPilot.utils;
+    if (!api || !utils) return;
+
+    var countEl = document.getElementById('tasks-count');
+    var searchInput = document.getElementById('tasks-search');
+    var searchClearBtn = document.getElementById('tasks-search-clear');
+    var sortSelect = document.getElementById('tasks-sort');
+    var filterButtons = Array.prototype.slice.call(
+      document.querySelectorAll('[data-status-filter]')
+    );
+    var filterCountMap = {};
+    document.querySelectorAll('[data-filter-count]').forEach(function (el) {
+      filterCountMap[el.getAttribute('data-filter-count')] = el;
+    });
+
+    var allTasks = [];
+    var hasLoaded = false;
+    var currentQuery = '';
+    var currentStatus = 'all';
+    var currentSort = sortSelect && sortSelect.value ? sortSelect.value : 'due_asc';
+
+    function make(tag, className, text) {
+      var node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = text;
+      return node;
+    }
+
+    function clear(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function syncClearButton() {
+      if (!searchClearBtn || !searchInput) return;
+      searchClearBtn.hidden = searchInput.value.length === 0;
+    }
+
+    function updateFilterUI(counts) {
+      var safeCounts = counts || { all: 0, todo: 0, in_progress: 0, done: 0 };
+      Object.keys(filterCountMap).forEach(function (key) {
+        var countNode = filterCountMap[key];
+        if (countNode) {
+          countNode.textContent = String(
+            Object.prototype.hasOwnProperty.call(safeCounts, key) ? safeCounts[key] : 0
+          );
+        }
+      });
+
+      filterButtons.forEach(function (btn) {
+        var status = btn.getAttribute('data-status-filter') || 'all';
+        var active = status === currentStatus;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+
+    function showLoading() {
+      clear(listEl);
+      clear(stateEl);
+      if (countEl) countEl.textContent = '';
+      var box = make('div', 'state-box', '과제를 불러오는 중...');
+      box.setAttribute('role', 'status');
+      stateEl.appendChild(box);
+    }
+
+    function showNoTasksEmpty() {
+      clear(stateEl);
+      var box = make('div', 'state-box state-empty');
+      box.appendChild(make('p', 'state-title', '아직 등록된 과제가 없어요'));
+      box.appendChild(make('p', 'state-desc', '첫 과제를 등록하고 한곳에서 관리해 보세요.'));
+      var link = make('a', 'btn btn-primary', '새 과제 등록');
+      link.href = '/tasks/new';
+      box.appendChild(link);
+      stateEl.appendChild(box);
+    }
+
+    function showFilteredEmpty() {
+      clear(stateEl);
+      var box = make('div', 'state-box state-empty state-filtered-empty');
+      box.appendChild(make('p', 'state-title', '조건에 맞는 과제가 없어요'));
+      box.appendChild(make('p', 'state-desc', '검색어나 상태 필터를 바꾸거나 초기화해 보세요.'));
+      var resetBtn = make('button', 'btn btn-outline', '필터 초기화');
+      resetBtn.type = 'button';
+      resetBtn.id = 'tasks-reset-btn';
+      resetBtn.addEventListener('click', resetFilters);
+      box.appendChild(resetBtn);
+      stateEl.appendChild(box);
+    }
+
+    function showError(message) {
+      clear(listEl);
+      clear(stateEl);
+      if (countEl) countEl.textContent = '';
+      updateFilterUI({ all: 0, todo: 0, in_progress: 0, done: 0 });
+
+      var box = make('div', 'state-box state-error');
+      box.setAttribute('role', 'alert');
+      box.appendChild(make('p', 'state-title', '과제를 불러오지 못했어요'));
+      box.appendChild(make('p', 'state-desc', message));
+      var retry = make('button', 'btn btn-outline', '다시 시도');
+      retry.type = 'button';
+      retry.addEventListener('click', load);
+      box.appendChild(retry);
+      stateEl.appendChild(box);
+    }
+
+    function renderCard(task) {
+      var meta = utils.statusMeta(task.status);
+      var urgency = getDueUrgency(task);
+      var item = make('li');
+      var hasValidId = (
+        task &&
+        task.id !== undefined &&
+        task.id !== null &&
+        String(task.id).trim() !== ''
+      );
+
+      var cardClass = hasValidId ? 'task-item card card-interactive' : 'task-item card';
+      if (urgency && urgency.kind === 'overdue') {
+        cardClass += ' is-overdue';
+      } else if (urgency && urgency.kind === 'soon') {
+        cardClass += ' is-due-soon';
+      }
+
+      var card = make(hasValidId ? 'a' : 'div', cardClass);
+      if (hasValidId) {
+        card.href = '/tasks/' + encodeURIComponent(String(task.id).trim()) + '?from=tasks';
+      }
+
+      var head = make('div', 'task-head');
+      head.appendChild(make('span', 'task-course', task.course_name || '과목 미지정'));
+
+      var badges = make('div', 'task-badges');
+      if (urgency) {
+        var urgencyBadge = make('span', 'badge ' + urgency.badgeClass, urgency.label);
+        urgencyBadge.setAttribute('data-urgency-badge', urgency.kind);
+        badges.appendChild(urgencyBadge);
+      }
+      badges.appendChild(make('span', 'badge ' + meta.badge, meta.label));
+      head.appendChild(badges);
+      card.appendChild(head);
+
+      card.appendChild(make('h3', 'task-title', task.title));
+
+      var dueClass = urgency && urgency.kind === 'overdue' ? 'task-due is-overdue' : 'task-due';
+      card.appendChild(make('p', dueClass, '마감 ' + utils.formatDue(task.due_date)));
+
+      item.appendChild(card);
+      return item;
+    }
+
+    function renderView() {
+      var result = queryTasks(allTasks, {
+        query: currentQuery,
+        status: currentStatus,
+        sortBy: currentSort
+      });
+
+      updateFilterUI(result.counts);
+      clear(listEl);
+      clear(stateEl);
+
+      if (allTasks.length === 0) {
+        if (countEl) countEl.textContent = '';
+        showNoTasksEmpty();
+        return;
+      }
+
+      if (result.items.length === 0) {
+        if (countEl) countEl.textContent = '0 / 전체 ' + allTasks.length + '건';
+        showFilteredEmpty();
+        return;
+      }
+
+      if (countEl) {
+        countEl.textContent = result.items.length === allTasks.length
+          ? '총 ' + result.items.length + '건'
+          : result.items.length + ' / 전체 ' + allTasks.length + '건';
+      }
+      result.items.forEach(function (task) {
+        listEl.appendChild(renderCard(task));
+      });
+    }
+
+    function resetFilters() {
+      currentQuery = '';
+      currentStatus = 'all';
+      if (searchInput) searchInput.value = '';
+      syncClearButton();
+      if (hasLoaded) renderView();
+      if (searchInput) searchInput.focus();
+    }
+
+    async function load() {
+      showLoading();
+      try {
+        var data = await api.getTasks();
+        allTasks = Array.isArray(data) ? data : [];
+        hasLoaded = true;
+        renderView();
+      } catch (e) {
+        hasLoaded = false;
+        showError(e && e.message ? e.message : '알 수 없는 오류가 발생했습니다.');
+      }
+    }
+
+    if (searchInput) {
+      searchInput.addEventListener('input', function () {
+        currentQuery = searchInput.value;
+        syncClearButton();
+        if (hasLoaded) renderView();
+      });
+    }
+
+    if (searchClearBtn) {
+      searchClearBtn.addEventListener('click', function () {
+        currentQuery = '';
+        if (searchInput) searchInput.value = '';
+        syncClearButton();
+        if (hasLoaded) renderView();
+        if (searchInput) searchInput.focus();
+      });
+    }
+
+    if (sortSelect) {
+      sortSelect.addEventListener('change', function () {
+        currentSort = sortSelect.value || 'due_asc';
+        if (hasLoaded) renderView();
+      });
+    }
+
+    filterButtons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        currentStatus = btn.getAttribute('data-status-filter') || 'all';
+        if (hasLoaded) renderView();
+      });
+    });
+
+    syncClearButton();
+    load();
+  }
+
   var tasksModule = {
     parseDueTimestamp: parseDueTimestamp,
     parseCreatedTimestamp: parseCreatedTimestamp,
@@ -229,7 +510,8 @@
     filterTasksByStatus: filterTasksByStatus,
     sortTasks: sortTasks,
     countTasksByStatus: countTasksByStatus,
-    queryTasks: queryTasks
+    queryTasks: queryTasks,
+    getDueUrgency: getDueUrgency
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -237,5 +519,6 @@
   } else {
     root.TaskPilot = root.TaskPilot || {};
     root.TaskPilot.tasks = tasksModule;
+    initTasksPage();
   }
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -293,16 +293,42 @@ class TasksLogicJsTest(IsolatedDbTestCase):
             '모든 연산 후 원본 객체 status 불변'
           );
         });
+        runCase('due_urgency_classification', function () {
+          var now = new Date(2026, 10, 21, 12, 0, 0, 0).getTime();
+          assertEq(
+            mod.getDueUrgency({ status: 'todo', due_date: '2026-11-21 11:59' }, now),
+            { kind: 'overdue', label: '마감 지남', badgeClass: 'badge-urgent' },
+            '미완료 과제 마감 지남 판별'
+          );
+          assertEq(
+            mod.getDueUrgency({ status: 'in_progress', due_date: '2026-11-22 12:00' }, now),
+            { kind: 'soon', label: '마감 임박', badgeClass: 'badge-warning' },
+            '24시간 이내 미완료 과제 마감 임박 판별'
+          );
+          assertEq(
+            mod.getDueUrgency({ status: 'todo', due_date: '2026-11-22 12:01' }, now),
+            null,
+            '24시간 초과 미완료 과제는 일반 상태(null)'
+          );
+          assertEq(
+            mod.getDueUrgency({ status: 'done', due_date: '2026-11-20 12:00' }, now),
+            null,
+            '완료 과제는 마감이 지나도 지연/임박 미표시'
+          );
+          assertEq(
+            mod.getDueUrgency({ status: 'todo', due_date: null }, now),
+            null,
+            '마감일 없는 과제는 일반 상태(null)'
+          );
+        });
         """
         result = _run_js_suite(self.tasks_source, test_script)
         self.assertEqual(result["failed"], [], f"JS 테스트 실패: {result['failed']}")
-        self.assertEqual(len(result["passed"]), 6)
+        self.assertEqual(len(result["passed"]), 7)
 
-    def test_02_works_with_real_api_get_tasks_payload_and_stays_dom_free(self) -> None:
-        """실제 GET /api/tasks 응답 데이터 호환성 및 DOM 비의존성 검증."""
-        # DOM API 직접 의존 코드가 없는지 정적 점검
-        for forbidden in ("document.", "addEventListener", "innerHTML", "window.location"):
-            self.assertNotIn(forbidden, self.tasks_source)
+    def test_02_works_with_real_api_get_tasks_payload_and_avoids_inner_html(self) -> None:
+        """실제 GET /api/tasks 응답 데이터 호환성 및 XSS 안전(innerHTML 미사용) 검증."""
+        self.assertNotIn("innerHTML", self.tasks_source)
 
         r1 = self.client.post(
             "/api/tasks",

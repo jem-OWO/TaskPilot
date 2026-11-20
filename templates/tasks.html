@@ -10,19 +10,68 @@
         <p class="page-subtitle">등록된 모든 과제를 상태와 마감일 기준으로 모아보세요.</p>
     </section>
 
-    {# 다음 단계에서 검색창, 상태 필터, 정렬 컨트롤을 배치할 영역 #}
-    <section id="tasks-controls" aria-label="과제 검색 및 필터" hidden></section>
+    <section id="tasks-controls" class="tasks-controls" aria-label="과제 검색 및 필터">
+        <div class="tasks-toolbar-row">
+            <div class="tasks-search-wrap">
+                <label for="tasks-search" class="sr-only">과제 제목 또는 강의명 검색</label>
+                <input
+                    id="tasks-search"
+                    class="input tasks-search-input"
+                    type="search"
+                    placeholder="과제 제목 또는 강의명 검색"
+                    autocomplete="off"
+                >
+                <button
+                    id="tasks-search-clear"
+                    class="tasks-search-clear"
+                    type="button"
+                    aria-label="검색어 지우기"
+                    hidden
+                >지우기</button>
+            </div>
+            <div class="tasks-sort-wrap">
+                <label for="tasks-sort" class="sr-only">과제 정렬 기준</label>
+                <select id="tasks-sort" class="select tasks-sort-select" aria-label="정렬 기준">
+                    <option value="due_asc" selected>마감 임박순</option>
+                    <option value="due_desc">마감 늦은 순</option>
+                    <option value="created_desc">최신 등록순</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="tasks-filters" role="group" aria-label="과제 상태 필터">
+            <button type="button" class="chip tasks-filter-chip is-active" data-status-filter="all" aria-pressed="true">
+                <span>전체</span>
+                <span class="tasks-filter-count" data-filter-count="all">0</span>
+            </button>
+            <button type="button" class="chip tasks-filter-chip" data-status-filter="todo" aria-pressed="false">
+                <span>할 일</span>
+                <span class="tasks-filter-count" data-filter-count="todo">0</span>
+            </button>
+            <button type="button" class="chip tasks-filter-chip" data-status-filter="in_progress" aria-pressed="false">
+                <span>진행 중</span>
+                <span class="tasks-filter-count" data-filter-count="in_progress">0</span>
+            </button>
+            <button type="button" class="chip tasks-filter-chip" data-status-filter="done" aria-pressed="false">
+                <span>완료</span>
+                <span class="tasks-filter-count" data-filter-count="done">0</span>
+            </button>
+        </div>
+    </section>
 
     <section aria-labelledby="all-tasks-title">
         <div class="section-head">
             <h2 class="section-title" id="all-tasks-title">과제 목록</h2>
             <span class="section-count" id="tasks-count"></span>
         </div>
-        <div id="tasks-state" class="state-box">
-            <p class="state-title">전체 과제 목록 준비 중</p>
-            <p class="state-desc">다음 단계에서 검색, 상태 필터, 정렬 기능과 함께 과제 목록을 불러옵니다.</p>
-        </div>
+        <div id="tasks-state"></div>
         <ul class="task-list" id="tasks-list"></ul>
     </section>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/utils.js') }}"></script>
+<script src="{{ url_for('static', filename='js/api.js') }}"></script>
+<script src="{{ url_for('static', filename='js/tasks.js') }}"></script>
 {% endblock %}
