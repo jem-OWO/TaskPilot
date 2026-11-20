@@ -85,8 +85,16 @@ class GeminiNoticeAnalysisTest(unittest.TestCase):
 
         kwargs = mock_genai.interactions.create.call_args.kwargs
         self.assertEqual(kwargs["model"], "gemini-3.8-flash")
-        self.assertEqual(kwargs["response_format"], gemini_service.NOTICE_ANALYSIS_SCHEMA)
-        self.assertEqual(kwargs["response_mime_type"], "application/json")
+        self.assertEqual(
+            kwargs["response_format"],
+            {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": gemini_service.NOTICE_ANALYSIS_SCHEMA,
+            },
+        )
+        # 최신 Interactions API에서 제거된 최상위 response_mime_type은 전달하지 않아야 함
+        self.assertNotIn("response_mime_type", kwargs)
         self.assertEqual(kwargs["timeout"], 30)
         self.assertIn("Asia/Seoul", kwargs["system_instruction"])
         self.assertIn("<raw_notice>", kwargs["input"])
@@ -224,13 +232,25 @@ class GeminiNoticeAnalysisTest(unittest.TestCase):
         self.assertFalse(res.get_json()["success"])
 
     def test_09_gemini_call_failures_and_key_redaction(self) -> None:
-        """Gemini 호출 실패 시 429/502 구분 및 API 키 비노출 검증."""
+        """Gemini 호출 실패 시 429/503/504/502 구분 및 API 키·원본 예외 비노출 검증."""
         mock_genai = MagicMock()
 
         class FakeRateLimitError(Exception):
             status_code = 429
 
+        class FakeServiceUnavailableError(Exception):
+            status_code = 503
+            code = "service_unavailable"
+
+        class FakeAPITimeoutError(Exception):
+            status_code = None
+
+        class FakeReadTimeout(Exception):
+            pass
+
         secret = "my_super_secret_api_key_99999"
+
+        # 1) HTTP 429 Rate Limit
         mock_genai.interactions.create.side_effect = FakeRateLimitError(
             f"429 RESOURCE_EXHAUSTED for key {secret}"
         )
@@ -241,8 +261,46 @@ class GeminiNoticeAnalysisTest(unittest.TestCase):
                 "/api/ai/analyze-notice", json={"raw_notice": "과제 공지"}
             )
         self.assertEqual(r_429.status_code, 429)
+        self.assertFalse(r_429.get_json()["success"])
         self.assertNotIn(secret, json.dumps(r_429.get_json()))
 
+        # 2) HTTP 503 Service Unavailable (High demand / Overloaded)
+        mock_genai.interactions.create.side_effect = FakeServiceUnavailableError(
+            f"503 gemini-3.8-flash is currently experiencing high demand (key={secret}, AIzaSyDummyKey1234567890)"
+        )
+        with patch.dict(os.environ, {"GEMINI_API_KEY": secret}), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_genai
+        ):
+            r_503 = self.client.post(
+                "/api/ai/analyze-notice", json={"raw_notice": "과제 공지"}
+            )
+        self.assertEqual(r_503.status_code, 503)
+        body_503 = r_503.get_json()
+        self.assertFalse(body_503["success"])
+        self.assertEqual(
+            body_503["error"],
+            "AI 서버가 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요.",
+        )
+        self.assertNotIn(secret, json.dumps(body_503))
+        self.assertNotIn("AIzaSyDummyKey1234567890", json.dumps(body_503))
+        self.assertNotIn("high demand", json.dumps(body_503))
+
+        # 3) Timeout (APITimeoutError / ReadTimeout -> HTTP 504)
+        timeout_exc = FakeAPITimeoutError(f"Request timed out with key {secret}")
+        timeout_exc.__cause__ = FakeReadTimeout("The read operation timed out")
+        mock_genai.interactions.create.side_effect = timeout_exc
+        with patch.dict(os.environ, {"GEMINI_API_KEY": secret}), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_genai
+        ):
+            r_504 = self.client.post(
+                "/api/ai/analyze-notice", json={"raw_notice": "과제 공지"}
+            )
+        self.assertEqual(r_504.status_code, 504)
+        body_504 = r_504.get_json()
+        self.assertFalse(body_504["success"])
+        self.assertNotIn(secret, json.dumps(body_504))
+
+        # 4) 기타 일반 API 오류 (HTTP 500 / RuntimeError -> HTTP 502)
         mock_genai.interactions.create.side_effect = RuntimeError(
             f"Upstream failure with {secret} and AIzaSyDummyKey1234567890"
         )
@@ -347,6 +405,28 @@ class GeminiNoticeAnalysisTest(unittest.TestCase):
                     )
                 self.assertEqual(res.status_code, 502)
                 self.assertFalse(res.get_json()["success"])
+
+    def test_13_sdk_retry_options_compatibility(self) -> None:
+        """설치된 google-genai SDK 공개 API(HttpOptions, HttpRetryOptions) 재시도 설정 호환성 검증."""
+        from google.genai import types
+
+        http_options = gemini_service.build_http_options()
+        self.assertIsInstance(http_options, types.HttpOptions)
+        self.assertIsInstance(http_options.retry_options, types.HttpRetryOptions)
+        self.assertEqual(
+            http_options.retry_options.attempts,
+            gemini_service.GEMINI_MAX_ATTEMPTS,
+        )
+        self.assertIn(gemini_service.GEMINI_MAX_ATTEMPTS, (2, 3))
+
+        # 실제 SDK Client 초기화 시 오류 없이 생성되고 지수 백오프 및 재시도 횟수가 반영되는지 검증 (네트워크 호출 없음)
+        client = gemini_service.get_gemini_client("dummy_unit_test_api_key")
+        retry_cfg = client.interactions.sdk_configuration.retry_config
+        self.assertEqual(retry_cfg.strategy, "attempt-count-backoff")
+        self.assertEqual(retry_cfg.max_retries, gemini_service.GEMINI_MAX_ATTEMPTS - 1)
+        self.assertEqual(retry_cfg.backoff.initial_interval, 500)
+        self.assertEqual(retry_cfg.backoff.max_interval, 8000)
+        self.assertEqual(retry_cfg.backoff.exponent, 2)
 
 
 class TaskCrudRegressionTest(unittest.TestCase):

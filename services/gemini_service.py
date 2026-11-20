@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 
 # 프로젝트 루트의 .env 로드 (이미 설정된 환경변수는 덮어쓰지 않음)
 load_dotenv(override=False)
@@ -22,6 +23,7 @@ load_dotenv(override=False)
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 MAX_NOTICE_LENGTH = 20000
 GEMINI_TIMEOUT_SECONDS = 30
+GEMINI_MAX_ATTEMPTS = 2
 RESPONSE_MIME_TYPE = "application/json"
 
 WEEKDAYS_KO = ("월", "화", "수", "목", "금", "토", "일")
@@ -75,6 +77,18 @@ NOTICE_ANALYSIS_SCHEMA: dict[str, Any] = {
 REQUIRED_RESULT_KEYS = tuple(NOTICE_ANALYSIS_SCHEMA["required"])
 
 
+def build_response_format() -> dict[str, Any]:
+    """Interactions API의 polymorphic `response_format`(text + JSON Schema) 객체를 생성합니다.
+
+    최신 API에서는 `response_mime_type`이 제거되고 MIME 타입을 response_format 안에 지정합니다.
+    """
+    return {
+        "type": "text",
+        "mime_type": RESPONSE_MIME_TYPE,
+        "schema": NOTICE_ANALYSIS_SCHEMA,
+    }
+
+
 class GeminiServiceError(Exception):
     """Gemini 서비스 계층의 기본 예외."""
 
@@ -97,6 +111,18 @@ class GeminiRateLimitError(GeminiServiceError):
     """Gemini API 호출 한도(Quota / Rate Limit) 초과 예외 (HTTP 429)."""
 
     status_code = 429
+
+
+class GeminiServiceUnavailableError(GeminiServiceError):
+    """Gemini API 서버 과부하 또는 일시적 서비스 불가 예외 (HTTP 503)."""
+
+    status_code = 503
+
+
+class GeminiTimeoutError(GeminiServiceError):
+    """Gemini API 요청 시간 초과 예외 (HTTP 504)."""
+
+    status_code = 504
 
 
 class GeminiResponseError(GeminiServiceError):
@@ -150,12 +176,27 @@ def get_gemini_config() -> tuple[str, str]:
     return api_key, model
 
 
+def build_http_options() -> types.HttpOptions:
+    """SDK 공식 공개 API(HttpOptions, HttpRetryOptions)로 자동 재시도 정책을 생성합니다.
+
+    google-genai 3.0.0의 기본 재시도 설정(attempts=5: 최초 요청 1회 + 재시도 4회)을
+    attempts=GEMINI_MAX_ATTEMPTS(2회: 최초 요청 1회 + 재시도 1회)로 제한하고,
+    지수 백오프 간격(initial_delay, max_delay, exp_base 등)은 SDK 기본값을 유지합니다.
+    """
+    return types.HttpOptions(
+        retry_options=types.HttpRetryOptions(attempts=GEMINI_MAX_ATTEMPTS),
+    )
+
+
 def get_gemini_client(api_key: Optional[str] = None) -> genai.Client:
-    """공식 google-genai Client를 초기화하여 반환합니다."""
+    """공식 google-genai Client를 재시도 제한 옵션과 함께 초기화하여 반환합니다."""
     resolved_key = (api_key or "").strip()
     if not resolved_key:
         resolved_key, _ = get_gemini_config()
-    return genai.Client(api_key=resolved_key)
+    return genai.Client(
+        api_key=resolved_key,
+        http_options=build_http_options(),
+    )
 
 
 def build_system_instruction(now: Optional[datetime] = None) -> str:
@@ -347,16 +388,82 @@ def parse_and_validate_result(response_text: str) -> dict[str, Any]:
     }
 
 
+def _extract_http_status(exc: BaseException) -> Optional[int]:
+    """예외 객체(또는 연결된 응답/원인 예외)에서 정수형 HTTP 상태 코드를 추출합니다."""
+    for target in (exc, getattr(exc, "__cause__", None), getattr(exc, "__context__", None)):
+        if target is None:
+            continue
+        for attr in ("status_code", "code"):
+            val = getattr(target, attr, None)
+            if isinstance(val, int) and not isinstance(val, bool):
+                return val
+        resp = getattr(target, "response", None)
+        resp_status = getattr(resp, "status_code", None)
+        if isinstance(resp_status, int) and not isinstance(resp_status, bool):
+            return resp_status
+        body = getattr(target, "body", None)
+        if isinstance(body, dict):
+            err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+            body_code = err_obj.get("code")
+            if isinstance(body_code, int) and not isinstance(body_code, bool):
+                return body_code
+    return None
+
+
 def _is_rate_limit_exception(exc: BaseException) -> bool:
     """예외가 외부 API 사용량 초과(HTTP 429 / Quota / Rate Limit)인지 판별합니다."""
-    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-    if status == 429:
+    if _extract_http_status(exc) == 429:
         return True
     cls_name = exc.__class__.__name__.lower()
     if "ratelimit" in cls_name or "quota" in cls_name or "resourceexhausted" in cls_name:
         return True
     msg_upper = str(exc).upper()
     return "429" in msg_upper or "RESOURCE_EXHAUSTED" in msg_upper or "RATE_LIMIT" in msg_upper
+
+
+def _is_service_unavailable_exception(exc: BaseException) -> bool:
+    """예외가 Gemini 서버 과부하 또는 일시적 서비스 불가(HTTP 503)인지 판별합니다."""
+    if _extract_http_status(exc) == 503:
+        return True
+    for target in (exc, getattr(exc, "__cause__", None), getattr(exc, "__context__", None)):
+        if target is None:
+            continue
+        cls_name = target.__class__.__name__.lower()
+        if "serviceunavailable" in cls_name:
+            return True
+        code = getattr(target, "code", None)
+        if isinstance(code, str) and code.lower() in ("service_unavailable", "unavailable"):
+            return True
+        body = getattr(target, "body", None)
+        if isinstance(body, dict):
+            err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+            status_str = str(err_obj.get("status") or err_obj.get("code") or "").lower()
+            if status_str in ("service_unavailable", "unavailable"):
+                return True
+    msg_upper = str(exc).upper()
+    return "503" in msg_upper and (
+        "SERVICE_UNAVAILABLE" in msg_upper
+        or "UNAVAILABLE" in msg_upper
+        or "HIGH DEMAND" in msg_upper
+        or "OVERLOADED" in msg_upper
+    )
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    """예외가 Gemini API 요청 시간 초과(Timeout)인지 판별합니다."""
+    if isinstance(exc, TimeoutError):
+        return True
+    if _extract_http_status(exc) in (408, 504):
+        return True
+    for target in (exc, getattr(exc, "__cause__", None), getattr(exc, "__context__", None)):
+        if target is None:
+            continue
+        if isinstance(target, TimeoutError):
+            return True
+        cls_name = target.__class__.__name__.lower()
+        if "timeout" in cls_name:
+            return True
+    return False
 
 
 def analyze_notice(
@@ -379,6 +486,8 @@ def analyze_notice(
         ValueError: 입력값 검증 실패 (HTTP 400 매핑 대상)
         GeminiConfigError: API 키 미설정 (HTTP 503 매핑 대상)
         GeminiRateLimitError: 외부 API 사용량 초과 (HTTP 429 매핑 대상)
+        GeminiServiceUnavailableError: 외부 AI 서버 과부하/일시 장애 (HTTP 503 매핑 대상)
+        GeminiTimeoutError: 외부 API 요청 시간 초과 (HTTP 504 매핑 대상)
         GeminiResponseError: 잘못된 모델 응답/스키마 불일치 (HTTP 502 매핑 대상)
         GeminiAPIError: 기타 외부 API 호출 실패 (HTTP 502 매핑 대상)
     """
@@ -391,8 +500,7 @@ def analyze_notice(
             model=model,
             input=build_analysis_input(validated_notice),
             system_instruction=build_system_instruction(now),
-            response_format=NOTICE_ANALYSIS_SCHEMA,
-            response_mime_type=RESPONSE_MIME_TYPE,
+            response_format=build_response_format(),
             timeout=GEMINI_TIMEOUT_SECONDS,
         )
     except GeminiServiceError:
@@ -401,6 +509,14 @@ def analyze_notice(
         if _is_rate_limit_exception(exc):
             raise GeminiRateLimitError(
                 "AI 분석 서비스 사용량 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+            ) from None
+        if _is_service_unavailable_exception(exc):
+            raise GeminiServiceUnavailableError(
+                "AI 서버가 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요."
+            ) from None
+        if _is_timeout_exception(exc):
+            raise GeminiTimeoutError(
+                "AI 분석 요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."
             ) from None
         raise GeminiAPIError(
             "AI 공지 분석 서비스 호출 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
