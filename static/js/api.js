@@ -43,6 +43,13 @@
     return data;
   }
 
+  function ensureObjectResponse(data, fallbackMessage) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new ApiError(fallbackMessage, 502);
+    }
+    return data;
+  }
+
   var api = {
     ApiError: ApiError,
     getTasks: function () { return request('GET', '/api/tasks'); },
@@ -50,6 +57,36 @@
     createTask: function (payload) { return request('POST', '/api/tasks', payload); },
     updateTask: function (id, payload) { return request('PUT', '/api/tasks/' + encodeURIComponent(id), payload); },
     deleteTask: function (id) { return request('DELETE', '/api/tasks/' + encodeURIComponent(id)); },
+    getChecklists: async function (taskId) {
+      var data = await request('GET', '/api/tasks/' + encodeURIComponent(taskId) + '/checklists');
+      if (!Array.isArray(data)) {
+        throw new ApiError('체크리스트 목록을 해석할 수 없습니다.', 502);
+      }
+      return data;
+    },
+    createChecklist: async function (taskId, content) {
+      var data = await request(
+        'POST',
+        '/api/tasks/' + encodeURIComponent(taskId) + '/checklists',
+        { content: content }
+      );
+      return ensureObjectResponse(data, '생성된 체크리스트 응답을 해석할 수 없습니다.');
+    },
+    updateChecklist: async function (taskId, checklistId, fields) {
+      var data = await request(
+        'PUT',
+        '/api/tasks/' + encodeURIComponent(taskId) + '/checklists/' + encodeURIComponent(checklistId),
+        fields
+      );
+      return ensureObjectResponse(data, '수정된 체크리스트 응답을 해석할 수 없습니다.');
+    },
+    deleteChecklist: async function (taskId, checklistId) {
+      var data = await request(
+        'DELETE',
+        '/api/tasks/' + encodeURIComponent(taskId) + '/checklists/' + encodeURIComponent(checklistId)
+      );
+      return ensureObjectResponse(data, '체크리스트 삭제 응답을 해석할 수 없습니다.');
+    },
     analyzeNotice: async function (rawNotice) {
       var body = await request('POST', '/api/ai/analyze-notice', { raw_notice: rawNotice });
       if (

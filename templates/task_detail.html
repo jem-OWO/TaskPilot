@@ -63,6 +63,49 @@
             <p class="detail-pre" id="detail-requirements"></p>
         </section>
 
+        <section class="card detail-section checklist-section" id="detail-checklist-section" aria-labelledby="detail-checklist-heading">
+            <div class="section-head checklist-header">
+                <h3 class="detail-section-title" id="detail-checklist-heading">체크리스트</h3>
+                <span class="section-count checklist-summary" id="checklist-summary">
+                    <span id="checklist-done-count">0</span>/<span id="checklist-total-count">0</span> 완료
+                    (<span id="checklist-percent">0%</span>)
+                </span>
+            </div>
+
+            <div class="progress" id="checklist-progress" role="progressbar" aria-label="체크리스트 완료율" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div class="progress-bar" id="checklist-progress-bar" style="width: 0%;"></div>
+            </div>
+
+            <div id="checklist-error" class="alert alert-error" role="alert" hidden></div>
+            <div id="checklist-loading" class="checklist-status" role="status" hidden>체크리스트를 불러오는 중...</div>
+            <p id="checklist-empty" class="checklist-empty" hidden>아직 등록된 체크리스트가 없습니다. 아래에서 할 일을 추가해 보세요.</p>
+
+            <ul class="checklist-list" id="checklist-list" data-checklist-list></ul>
+
+            <template id="checklist-item-template">
+                <li class="checklist-item" data-checklist-item>
+                    <label class="checklist-item-main">
+                        <input class="checkbox" type="checkbox" data-checklist-toggle>
+                        <span class="checklist-item-text" data-checklist-content></span>
+                    </label>
+                    <div class="checklist-item-actions">
+                        <button class="btn btn-outline btn-sm checklist-action-btn" type="button" data-checklist-edit>수정</button>
+                        <button class="btn btn-outline btn-sm checklist-action-btn checklist-delete-btn" type="button" data-checklist-delete>삭제</button>
+                    </div>
+                </li>
+            </template>
+
+            <form class="checklist-add-form" id="checklist-add-form" novalidate>
+                <label class="sr-only" for="checklist-new-input">새 체크리스트 항목</label>
+                <input class="input" id="checklist-new-input" name="content" type="text" autocomplete="off"
+                       placeholder="새 체크리스트 항목 입력 (예: PDF 변환 및 파일명 확인)"
+                       aria-describedby="checklist-error">
+                <button class="btn btn-primary btn-sm checklist-add-btn" id="checklist-add-btn" type="submit" aria-busy="false">
+                    <span id="checklist-add-label">추가</span>
+                </button>
+            </form>
+        </section>
+
         <section class="card detail-section" id="detail-notice-section" aria-labelledby="detail-notice-heading" hidden>
             <h3 class="detail-section-title" id="detail-notice-heading">강의 공지 원문</h3>
             <p class="detail-pre detail-notice-box" id="detail-raw-notice"></p>

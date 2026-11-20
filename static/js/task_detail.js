@@ -17,6 +17,13 @@
   var isSaving = false;
   var isUpdatingStatus = false;
   var isDeleting = false;
+  var checklistItems = [];
+  var isLoadingChecklists = false;
+  var isCreatingChecklist = false;
+  var editingChecklistId = null;
+  var editingChecklistDraft = '';
+  var busyChecklistIds = {};
+  var checklistLoadSeq = 0;
   var EDIT_FIELDS = ['title', 'due_date', 'due_time'];
 
   function el(id) { return document.getElementById(id); }
@@ -37,6 +44,20 @@
   var deleteCancelBtn = el('delete-cancel-btn');
   var deleteConfirmBtn = el('delete-confirm-btn');
   var deleteConfirmLabel = el('delete-confirm-label');
+  var checklistDoneCountEl = el('checklist-done-count');
+  var checklistTotalCountEl = el('checklist-total-count');
+  var checklistPercentEl = el('checklist-percent');
+  var checklistProgressEl = el('checklist-progress');
+  var checklistProgressBarEl = el('checklist-progress-bar');
+  var checklistErrorEl = el('checklist-error');
+  var checklistLoadingEl = el('checklist-loading');
+  var checklistEmptyEl = el('checklist-empty');
+  var checklistListEl = el('checklist-list');
+  var checklistItemTemplate = el('checklist-item-template');
+  var checklistAddForm = el('checklist-add-form');
+  var checklistNewInput = el('checklist-new-input');
+  var checklistAddBtn = el('checklist-add-btn');
+  var checklistAddLabel = el('checklist-add-label');
 
   function make(tag, className, text) {
     var node = document.createElement(tag);
@@ -278,6 +299,25 @@
     if (deleteCancelBtn) {
       deleteCancelBtn.disabled = isDeleting;
     }
+    if (checklistNewInput) {
+      checklistNewInput.disabled = isDeleting || isCreatingChecklist;
+    }
+    if (checklistAddBtn) {
+      checklistAddBtn.disabled = isDeleting || isCreatingChecklist;
+      checklistAddBtn.setAttribute('aria-busy', isCreatingChecklist ? 'true' : 'false');
+    }
+    if (checklistAddLabel) {
+      checklistAddLabel.textContent = isCreatingChecklist ? '추가 중...' : '추가';
+    }
+    if (checklistListEl) {
+      checklistListEl.querySelectorAll('[data-checklist-item]').forEach(function (li) {
+        var cid = li.getAttribute('data-checklist-id');
+        var itemDisabled = isDeleting || Boolean(cid && busyChecklistIds[cid]);
+        li.querySelectorAll('input, button').forEach(function (ctrl) {
+          ctrl.disabled = itemDisabled;
+        });
+      });
+    }
   }
 
   function setSaving(value) {
@@ -515,7 +555,372 @@
         return;
       }
       showError(e && e.message ? e.message : '알 수 없는 오류가 발생했습니다.');
+      return;
     }
+    loadChecklists();
+  }
+
+  function hideChecklistError() {
+    if (!checklistErrorEl) return;
+    checklistErrorEl.textContent = '';
+    checklistErrorEl.hidden = true;
+  }
+
+  function showChecklistError(message) {
+    if (!checklistErrorEl) return;
+    checklistErrorEl.textContent = message;
+    checklistErrorEl.hidden = false;
+  }
+
+  function findChecklistById(id) {
+    var target = String(id);
+    for (var i = 0; i < checklistItems.length; i += 1) {
+      if (String(checklistItems[i].id) === target) {
+        return checklistItems[i];
+      }
+    }
+    return null;
+  }
+
+  function replaceChecklistItem(updated) {
+    var target = String(updated.id);
+    checklistItems = checklistItems.map(function (item) {
+      return String(item.id) === target ? updated : item;
+    });
+  }
+
+  function updateChecklistProgress() {
+    var totalCount = checklistItems.length;
+    var doneCount = checklistItems.filter(function (item) {
+      return Boolean(item && item.is_done);
+    }).length;
+    var percentage = totalCount === 0
+      ? 0
+      : Math.round((doneCount / totalCount) * 100);
+
+    if (checklistDoneCountEl) checklistDoneCountEl.textContent = String(doneCount);
+    if (checklistTotalCountEl) checklistTotalCountEl.textContent = String(totalCount);
+    if (checklistPercentEl) checklistPercentEl.textContent = percentage + '%';
+    if (checklistProgressEl) {
+      checklistProgressEl.setAttribute('aria-valuenow', String(percentage));
+    }
+    if (checklistProgressBarEl) {
+      checklistProgressBarEl.style.width = percentage + '%';
+      checklistProgressBarEl.classList.toggle('is-complete', totalCount > 0 && percentage === 100);
+    }
+  }
+
+  function renderChecklists(focusEditId) {
+    updateChecklistProgress();
+    if (!checklistListEl) return;
+    clear(checklistListEl);
+
+    if (checklistLoadingEl) {
+      checklistLoadingEl.hidden = !isLoadingChecklists;
+    }
+
+    if (checklistItems.length === 0) {
+      if (checklistEmptyEl) checklistEmptyEl.hidden = isLoadingChecklists;
+      syncControlLocks();
+      return;
+    }
+
+    if (checklistEmptyEl) checklistEmptyEl.hidden = true;
+
+    var inputToFocus = null;
+    checklistItems.forEach(function (item) {
+      var cid = String(item.id);
+      var li;
+      if (checklistItemTemplate && checklistItemTemplate.content && checklistItemTemplate.content.firstElementChild) {
+        li = checklistItemTemplate.content.firstElementChild.cloneNode(true);
+      } else {
+        li = make('li', 'checklist-item');
+      }
+      li.setAttribute('data-checklist-id', cid);
+
+      var done = Boolean(item.is_done);
+      li.classList.toggle('is-done', done);
+
+      var toggle = li.querySelector('[data-checklist-toggle]');
+      var contentSpan = li.querySelector('[data-checklist-content]');
+      var mainLabel = li.querySelector('.checklist-item-main');
+      var actionsDiv = li.querySelector('.checklist-item-actions');
+
+      if (toggle) toggle.checked = done;
+      if (contentSpan) contentSpan.textContent = item.content || '';
+
+      if (editingChecklistId !== null && String(editingChecklistId) === cid) {
+        li.classList.add('is-editing');
+        if (mainLabel) mainLabel.hidden = true;
+        if (actionsDiv) actionsDiv.hidden = true;
+
+        var editRow = make('div', 'checklist-edit-form');
+        var editInput = make('input', 'input checklist-edit-input');
+        editInput.type = 'text';
+        editInput.setAttribute('data-checklist-edit-input', '');
+        editInput.setAttribute('aria-label', '체크리스트 항목 수정');
+        editInput.value = editingChecklistDraft;
+
+        var saveBtn = make('button', 'btn btn-primary btn-sm checklist-action-btn', '저장');
+        saveBtn.type = 'button';
+        saveBtn.setAttribute('data-checklist-save', '');
+
+        var cancelBtn = make('button', 'btn btn-outline btn-sm checklist-action-btn', '취소');
+        cancelBtn.type = 'button';
+        cancelBtn.setAttribute('data-checklist-cancel', '');
+
+        editRow.appendChild(editInput);
+        editRow.appendChild(saveBtn);
+        editRow.appendChild(cancelBtn);
+        li.appendChild(editRow);
+
+        if (focusEditId !== undefined && String(focusEditId) === cid) {
+          inputToFocus = editInput;
+        }
+      }
+
+      checklistListEl.appendChild(li);
+    });
+
+    syncControlLocks();
+    if (inputToFocus) {
+      inputToFocus.focus();
+    }
+  }
+
+  async function loadChecklists() {
+    if (!taskId || !checklistListEl) return;
+    var seq = ++checklistLoadSeq;
+    hideChecklistError();
+    isLoadingChecklists = true;
+    renderChecklists();
+
+    try {
+      var items = await api.getChecklists(taskId);
+      if (seq !== checklistLoadSeq) return;
+      checklistItems = Array.isArray(items) ? items : [];
+    } catch (e) {
+      if (seq !== checklistLoadSeq) return;
+      checklistItems = [];
+      showChecklistError(
+        e && e.message ? e.message : '체크리스트를 불러오지 못했습니다.'
+      );
+    } finally {
+      if (seq === checklistLoadSeq) {
+        isLoadingChecklists = false;
+        renderChecklists();
+      }
+    }
+  }
+
+  async function handleChecklistAdd(event) {
+    event.preventDefault();
+    if (isCreatingChecklist || isDeleting || !currentTask || !checklistNewInput) return;
+
+    var content = checklistNewInput.value.trim();
+    if (!content) {
+      showChecklistError('추가할 체크리스트 내용을 입력해 주세요.');
+      checklistNewInput.focus();
+      return;
+    }
+
+    hideChecklistError();
+    isCreatingChecklist = true;
+    syncControlLocks();
+    try {
+      var created = await api.createChecklist(taskId, content);
+      if (!created || typeof created !== 'object' || created.id === undefined) {
+        throw new api.ApiError('생성된 체크리스트 응답이 올바르지 않습니다.', 502);
+      }
+      checklistItems = checklistItems.concat([created]);
+      checklistNewInput.value = '';
+      renderChecklists();
+    } catch (e) {
+      showChecklistError(
+        e && e.message ? e.message : '체크리스트 항목을 추가하지 못했습니다.'
+      );
+    } finally {
+      isCreatingChecklist = false;
+      syncControlLocks();
+    }
+  }
+
+  async function handleChecklistToggle(toggle) {
+    var li = toggle.closest('[data-checklist-item]');
+    if (!li) return;
+    var cid = li.getAttribute('data-checklist-id');
+    var item = findChecklistById(cid);
+    if (!item) return;
+
+    if (isDeleting || busyChecklistIds[cid]) {
+      toggle.checked = Boolean(item.is_done);
+      return;
+    }
+
+    var nextDone = Boolean(toggle.checked);
+    hideChecklistError();
+    busyChecklistIds[cid] = true;
+    syncControlLocks();
+    try {
+      var updated = await api.updateChecklist(taskId, cid, { is_done: nextDone });
+      replaceChecklistItem(updated);
+      renderChecklists();
+    } catch (e) {
+      toggle.checked = Boolean(item.is_done);
+      showChecklistError(
+        e && e.message ? e.message : '완료 상태를 변경하지 못했습니다.'
+      );
+    } finally {
+      delete busyChecklistIds[cid];
+      syncControlLocks();
+    }
+  }
+
+  async function handleChecklistEditSave(cid) {
+    var item = findChecklistById(cid);
+    if (!item || isDeleting || busyChecklistIds[cid]) return;
+
+    var trimmed = editingChecklistDraft.trim();
+    if (!trimmed) {
+      showChecklistError('체크리스트 내용은 비어 있을 수 없습니다.');
+      var input = checklistListEl
+        ? checklistListEl.querySelector('[data-checklist-id="' + cid + '"] [data-checklist-edit-input]')
+        : null;
+      if (input) input.focus();
+      return;
+    }
+
+    if (trimmed === (item.content || '').trim()) {
+      editingChecklistId = null;
+      editingChecklistDraft = '';
+      hideChecklistError();
+      renderChecklists();
+      return;
+    }
+
+    hideChecklistError();
+    busyChecklistIds[cid] = true;
+    syncControlLocks();
+    try {
+      var updated = await api.updateChecklist(taskId, cid, { content: trimmed });
+      replaceChecklistItem(updated);
+      editingChecklistId = null;
+      editingChecklistDraft = '';
+      renderChecklists();
+    } catch (e) {
+      showChecklistError(
+        e && e.message ? e.message : '체크리스트 내용을 수정하지 못했습니다.'
+      );
+    } finally {
+      delete busyChecklistIds[cid];
+      syncControlLocks();
+    }
+  }
+
+  async function handleChecklistDelete(cid) {
+    var item = findChecklistById(cid);
+    if (!item || isDeleting || busyChecklistIds[cid]) return;
+
+    if (typeof window.confirm === 'function') {
+      var confirmed = window.confirm("'" + (item.content || '') + "' 항목을 삭제하시겠습니까?");
+      if (!confirmed) return;
+    }
+
+    hideChecklistError();
+    busyChecklistIds[cid] = true;
+    syncControlLocks();
+    try {
+      await api.deleteChecklist(taskId, cid);
+      checklistItems = checklistItems.filter(function (x) {
+        return String(x.id) !== String(cid);
+      });
+      if (editingChecklistId !== null && String(editingChecklistId) === String(cid)) {
+        editingChecklistId = null;
+        editingChecklistDraft = '';
+      }
+      renderChecklists();
+    } catch (e) {
+      showChecklistError(
+        e && e.message ? e.message : '체크리스트 항목을 삭제하지 못했습니다.'
+      );
+    } finally {
+      delete busyChecklistIds[cid];
+      syncControlLocks();
+    }
+  }
+
+  if (checklistAddForm) {
+    checklistAddForm.addEventListener('submit', handleChecklistAdd);
+  }
+
+  if (checklistListEl) {
+    checklistListEl.addEventListener('change', function (event) {
+      if (event.target && event.target.matches('[data-checklist-toggle]')) {
+        handleChecklistToggle(event.target);
+      }
+    });
+
+    checklistListEl.addEventListener('input', function (event) {
+      if (event.target && event.target.matches('[data-checklist-edit-input]')) {
+        editingChecklistDraft = event.target.value;
+      }
+    });
+
+    checklistListEl.addEventListener('keydown', function (event) {
+      if (!event.target || !event.target.matches('[data-checklist-edit-input]')) return;
+      var li = event.target.closest('[data-checklist-item]');
+      if (!li) return;
+      var cid = li.getAttribute('data-checklist-id');
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        handleChecklistEditSave(cid);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        if (busyChecklistIds[cid]) return;
+        editingChecklistId = null;
+        editingChecklistDraft = '';
+        hideChecklistError();
+        renderChecklists();
+      }
+    });
+
+    checklistListEl.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || !target.closest) return;
+      var li = target.closest('[data-checklist-item]');
+      if (!li) return;
+      var cid = li.getAttribute('data-checklist-id');
+      if (!cid) return;
+
+      if (target.closest('[data-checklist-edit]')) {
+        if (isDeleting || busyChecklistIds[cid]) return;
+        var item = findChecklistById(cid);
+        if (!item) return;
+        editingChecklistId = item.id;
+        editingChecklistDraft = item.content || '';
+        hideChecklistError();
+        renderChecklists(cid);
+        return;
+      }
+
+      if (target.closest('[data-checklist-cancel]')) {
+        if (busyChecklistIds[cid]) return;
+        editingChecklistId = null;
+        editingChecklistDraft = '';
+        hideChecklistError();
+        renderChecklists();
+        return;
+      }
+
+      if (target.closest('[data-checklist-save]')) {
+        handleChecklistEditSave(cid);
+        return;
+      }
+
+      if (target.closest('[data-checklist-delete]')) {
+        handleChecklistDelete(cid);
+      }
+    });
   }
 
   load();

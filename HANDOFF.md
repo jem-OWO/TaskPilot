@@ -19,30 +19,34 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
-### 최근 작업 기록 (2026-11-21): 테스트 DB 격리 및 통합 테스트 안정성 개선
+### 최근 작업 기록 (2026-11-21): 체크리스트 프론트엔드 JavaScript 기능 구현 및 전체 연동 완료
 
 - **이번 작업에서 구현/수정한 내용:**
-  1. **공용 테스트 DB 격리 헬퍼 추가 (`tests/support.py`):**
-     - `app` import 전에 실제 `database.db`가 아닌 임시 부트스트랩 경로로 `db.DATABASE_PATH`를 먼저 격리해 `init_db()`가 프로덕션 DB에 닿지 않도록 했습니다.
-     - `IsolatedDbTestCase` 베이스 클래스를 구현해 각 테스트 메서드마다 새 임시 SQLite DB와 스키마(`db.init_db()`)를 생성하고, 테스트 종료 시(성공·실패 무관) `addCleanup()`(LIFO)으로 `db.DATABASE_PATH` 복원 후 임시 디렉터리를 삭제하도록 했습니다.
-  2. **두 테스트 모듈 적용 (`tests/test_checklist_api.py`, `tests/test_gemini_service.py`):**
-     - 두 파일의 테스트 클래스(`ChecklistDbTest`, `ChecklistApiTest`, `GeminiNoticeAnalysisTest`, `TaskCrudRegressionTest`)가 `IsolatedDbTestCase`와 공용 `app_module`을 사용하도록 통일해 실행 순서·import 캐시와 무관하게 완전한 격리를 보장했습니다.
+  1. **체크리스트 상태 관리 및 조회 (`static/js/task_detail.js`):**
+     - `checklistItems`, `isLoadingChecklists`, `isCreatingChecklist`, `editingChecklistId`, `editingChecklistDraft`, `busyChecklistIds`, `checklistLoadSeq` 상태를 도입해 기존 과제 상태(`currentTask`, `isSaving`, `isUpdatingStatus`, `isDeleting`)와 충돌 없이 동작하도록 구성했습니다.
+     - `load()`에서 `api.getTask(taskId)` 성공 후에만 `loadChecklists()`를 호출하며(404 과제 시 미호출), 조회 중 `#checklist-loading` 표시, 빈 목록 시 `#checklist-empty` 표시, 조회 실패 시 `#checklist-error`만 표시해 과제 상세 화면 전체가 깨지지 않도록 처리했습니다.
+  2. **렌더링 및 CRUD 이벤트 (`static/js/task_detail.js`, `static/css/pages.css`):**
+     - `#checklist-item-template` 복제 및 `textContent` 전용 렌더링으로 XSS를 차단하고, `#checklist-list`에 이벤트 위임(`change` / `input` / `keydown` / `click`)을 적용했습니다.
+     - 항목 추가(`#checklist-add-form` submit): 공백 차단, 중복 제출 방지, 실패 시 입력값 보존, 성공 시 입력창 초기화 및 목록·진행률 갱신.
+     - 완료 토글(`[data-checklist-toggle]`): `api.updateChecklist(..., { is_done })` 호출, `.is-done` 토글, 항목별 중복 요청 방지, 실패 시 체크 상태 롤백.
+     - 인라인 수정(`[data-checklist-edit]`): 다른 항목 편집 중 전환 시 상태 초기화, 미변경·공백 저장 시 API 미호출, `Enter` 저장/`Escape` 취소, 실패 시 입력값(`editingChecklistDraft`) 보존, `.checklist-edit-form`/`.checklist-edit-input` 스타일 추가.
+     - 항목 삭제(`[data-checklist-delete]`): `window.confirm()` 확인 후 `api.deleteChecklist()` 호출, 실패 시 목록 유지, 성공 시 제거 및 진행률 갱신.
+  3. **진행률 갱신 및 과제 삭제 중 잠금 (`static/js/task_detail.js`):**
+     - `updateChecklistProgress()`로 `#checklist-done-count`, `#checklist-total-count`, `#checklist-percent`, `#checklist-progress-bar`(`width` 및 100% 시 `.is-complete`), `#checklist-progress`(`aria-valuenow`)를 0% 포함 실시간 갱신합니다.
+     - `syncControlLocks()`에서 `isDeleting === true`일 때 `#checklist-new-input`, `#checklist-add-btn`, 항목별 체크박스·수정·삭제 버튼을 모두 비활성화하고 삭제 실패 시 복구합니다.
 - **변경된 파일과 역할:**
-  - `tests/support.py` *(신규)*: 공용 테스트 부트스트랩 및 테스트 메서드 단위 임시 DB 격리 클래스(`IsolatedDbTestCase`)
-  - `tests/test_checklist_api.py`: `IsolatedDbTestCase` 상속 적용
-  - `tests/test_gemini_service.py`: `IsolatedDbTestCase` 상속 적용
+  - `static/js/task_detail.js`: 체크리스트 상태 관리, 조회·렌더링·추가·완료 토글·인라인 수정·삭제, 진행률 계산 및 삭제 중 잠금 연동 구현
+  - `static/css/pages.css`: 인라인 수정 폼(`.checklist-edit-form`, `.checklist-edit-input`) 및 모바일 반응형 스타일 추가
 - **실행한 테스트와 결과:**
-  - 개별 실행: `python -m unittest tests.test_checklist_api -v` (12개 통과), `python tests/test_gemini_service.py` (14개 통과)
-  - 정방향 통합: `python -m unittest tests.test_checklist_api tests.test_gemini_service -v` → 26개 모두 통과(`OK`)
-  - 역방향 통합: `python -m unittest tests.test_gemini_service tests.test_checklist_api -v` → 26개 모두 통과(`OK`)
-  - 전체 검색: `python -m unittest discover -s tests -v` → 26개 모두 통과(`OK`)
+  - 프론트엔드 Headless Chrome DOM 통합 테스트: 1~14번 항목(목록/빈 목록/조회 실패/과제 404 시 미요청, 추가 성공·실패·공백 차단·중복 방지, 토글 성공·실패 롤백, 인라인 수정 전환·취소·실패 보존·성공, 삭제 확인/실패/성공, 0%·33%·100% 진행률, 과제 삭제 중 잠금 및 실패 후 복구, XSS 방어, 기존 과제 수정·상태 변경 회귀) 모두 통과(`ALL_CHECKLIST_JS_TESTS_PASSED`)
+  - 백엔드 전체 테스트: `python -m unittest discover -s tests -v` → 26개 모두 통과(`OK`)
 - **현재 확인된 문제와 미해결 사항:**
-  - M2(통합 실행 시 테스트 간 DB 간섭) 해결 완료
-  - 체크리스트 백엔드 API의 프론트엔드 연동은 다음 단계에서 구현 예정
+  - 과제 및 체크리스트 백엔드·프론트엔드 전체 CRUD 연동 완료
   - M1(매우 큰 정수 ID 입력 시 `OverflowError` → 500)은 별도 작업으로 처리 예정
   - 실제 Gemini API 호출(`--live`)은 Google 서버 측 `gemini-3.8-flash` 과부하 완화 시점에 확인 필요
+  - 상단/하단 내비게이션의 "전체 과제"와 "설정" 탭은 아직 미구현(비활성 상태)
 - **다음 작업에서 진행할 항목:**
-  - 프론트엔드 체크리스트 연동 구현 (`api.js` 메서드 추가, `/tasks/<id>` 상세 화면 체크리스트 추가/토글/수정/삭제 UI 및 테스트)
+  - 전체 과제 필터/검색 뷰 또는 설정 페이지 구현, 또는 M1(`OverflowError` 404 처리) 보완 및 커밋 정리
 
 ### 1. 프로젝트 구조와 각 파일의 역할
 
@@ -55,7 +59,7 @@
 | [tests/test_checklist_api.py](file:///c:/Projects/TaskPilot/tests/test_checklist_api.py)   | 체크리스트 DB 단위 테스트 8개 및 Flask API 통합·소속 검증·Cascade 삭제 테스트 4개                                        |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                         | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
 | `templates/`                                                                               | `base.html`(공통 레이아웃, 하단 탭), `index.html`(대시보드), `task_form.html`(과제 등록), `task_detail.html`(과제 상세) |
-| `static/js/`                                                                               | `api.js`(fetch 래퍼), `utils.js`(폼 검증, 날짜 분리/표시), `dashboard.js`(목록 표시), `task_form.js`(등록·AI 분석), `task_detail.js`(상세 조회·수정·상태 변경·삭제) |
+| `static/js/`                                                                               | `api.js`(fetch 래퍼·체크리스트 API), `utils.js`(폼 검증, 날짜 분리/표시), `dashboard.js`(목록 표시), `task_form.js`(등록·AI 분석), `task_detail.js`(상세 조회·수정·상태 변경·삭제·체크리스트) |
 | `static/css/`                                                                              | `tokens.css`(디자인 토큰), `layout.css`, `components.css`, `pages.css`                                                  |
 
 ### 2. 최근 변경 내역
@@ -66,7 +70,7 @@
   - 응답 필드는 `title`, `course_name`, `due_date`(YYYY-MM-DD), `due_time`(HH:MM), `requirements[]`, `uncertain_fields[]` 6개입니다.
   - 공지 원문은 `<raw_notice>` 태그로 감싸 프롬프트 인젝션을 막고, 시스템 프롬프트에 서울 시각과 9가지 분석 원칙을 넣었습니다.
   - 입력은 최대 20,000자이고, 분석 결과는 DB에 자동 저장하지 않습니다.
-- **현재 Git 작업 트리 상태:** 체크리스트 백엔드(`db.py`, `app.py`, `tests/test_checklist_api.py`) 및 테스트 DB 격리 개선(`tests/support.py`, `tests/test_gemini_service.py`, `HANDOFF.md`) 변경 사항은 **아직 커밋되지 않은 상태(uncommitted changes in working tree)**입니다.
+- **현재 Git 작업 트리 상태:** 체크리스트 프론트엔드 JavaScript 기능 구현(`static/js/task_detail.js`, `static/css/pages.css`, `HANDOFF.md`) 및 이전 작업 변경 사항(`db.py`, `app.py`, `static/js/api.js`, `templates/task_detail.html`, `tests/*`)은 **아직 커밋되지 않은 상태(uncommitted changes in working tree)**입니다.
 
 ### 3. Gemini API 연동 상태
 
@@ -85,7 +89,6 @@
 
 ### 5. 미구현 항목과 정리할 점
 
-- `checklists` 테이블의 백엔드 DB 함수 및 Flask API는 구현되었으나, 프론트엔드 UI 연동은 아직 없습니다.
 - "전체 과제"와 "설정" 탭은 비활성 상태입니다([base.html#L15-L20](file:///c:/Projects/TaskPilot/templates/base.html#L15-L20)).
 - 기타 정리할 점:
   - `requirements.txt`가 UTF-16으로 저장되어 Git이 바이너리로 취급하고 diff가 보이지 않습니다.
