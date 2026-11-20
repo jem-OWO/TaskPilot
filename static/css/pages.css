@@ -159,5 +159,64 @@
 .state-title { margin: 0; color: var(--color-text); font: var(--weight-semibold) var(--text-title) / 1.625rem var(--font-body); }
 .state-desc { margin: 0; }
 .state-box .btn { margin-top: var(--space-sm); }
+.state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+}
+.state-actions .btn { margin-top: 0; }
 .state-error { border-style: solid; border-color: var(--color-urgent-border); background: var(--color-urgent-soft); }
 .state-error .state-title { color: var(--color-urgent-text); }
+
+/* ── 과제 상세 ───────────────────────── */
+.detail-card { display: flex; flex-direction: column; gap: var(--space-md); padding: var(--space-lg) var(--space-md); }
+.detail-title {
+  margin: 0;
+  font: var(--weight-bold) var(--text-headline-sm) / var(--leading-tight) var(--font-heading);
+  letter-spacing: -0.015em;
+}
+.detail-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-sm);
+  margin: 0;
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--color-border);
+}
+.detail-meta-item { display: flex; flex-direction: column; gap: 0.25rem; }
+.detail-meta-label {
+  color: var(--color-text-muted);
+  font: var(--weight-medium) var(--text-label-sm) / 1rem var(--font-body);
+}
+.detail-meta-value {
+  margin: 0;
+  color: var(--color-text);
+  font: var(--weight-semibold) var(--text-body-sm) / 1.375rem var(--font-body);
+}
+.detail-section { display: flex; flex-direction: column; gap: var(--space-sm); }
+.detail-section-title {
+  margin: 0;
+  color: var(--color-text);
+  font: var(--weight-semibold) var(--text-label) / 1.25rem var(--font-body);
+}
+.detail-pre {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-body-sm);
+  line-height: var(--leading-body);
+  white-space: pre-line;
+}
+.detail-pre.is-empty { color: var(--color-text-muted); }
+.detail-notice-box {
+  padding: var(--space-md);
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  white-space: pre-wrap;
+}
+
+@media (max-width: 480px) {
+  .detail-meta { grid-template-columns: 1fr; }
+}

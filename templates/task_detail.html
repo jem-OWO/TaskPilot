@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% set active_tab = 'dashboard' %}
+
+{% block title %}과제 상세{% endblock %}
+
+{% block content %}
+<div id="task-detail-page" class="page-stack" data-task-id="{{ task_id }}">
+    <header class="form-header">
+        <div>
+            <p class="eyebrow">Task Detail</p>
+            <h1 class="page-title">과제 상세 정보</h1>
+            <p class="page-subtitle">등록된 과제 요구사항과 마감 일시를 확인하세요.</p>
+        </div>
+        <a class="icon-btn" href="{{ url_for('index') }}" aria-label="대시보드로 돌아가기">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+        </a>
+    </header>
+
+    <div id="detail-state"></div>
+
+    <article id="detail-content" class="page-stack" aria-labelledby="detail-title" hidden>
+        <section class="card detail-card">
+            <div class="task-head">
+                <span class="task-course" id="detail-course"></span>
+                <span class="badge" id="detail-status"></span>
+            </div>
+            <h2 class="detail-title" id="detail-title"></h2>
+
+            <dl class="detail-meta">
+                <div class="detail-meta-item">
+                    <dt class="detail-meta-label">마감 일시</dt>
+                    <dd class="detail-meta-value" id="detail-due"></dd>
+                </div>
+                <div class="detail-meta-item">
+                    <dt class="detail-meta-label">등록 일시</dt>
+                    <dd class="detail-meta-value" id="detail-created-at"></dd>
+                </div>
+            </dl>
+        </section>
+
+        <section class="card detail-section" id="detail-requirements-section" aria-labelledby="detail-requirements-heading">
+            <h3 class="detail-section-title" id="detail-requirements-heading">제출 요구사항</h3>
+            <p class="detail-pre" id="detail-requirements"></p>
+        </section>
+
+        <section class="card detail-section" id="detail-notice-section" aria-labelledby="detail-notice-heading" hidden>
+            <h3 class="detail-section-title" id="detail-notice-heading">강의 공지 원문</h3>
+            <p class="detail-pre detail-notice-box" id="detail-raw-notice"></p>
+        </section>
+
+        <div class="detail-actions">
+            <a class="btn btn-outline btn-block" href="{{ url_for('index') }}">대시보드로 돌아가기</a>
+        </div>
+    </article>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/utils.js') }}"></script>
+<script src="{{ url_for('static', filename='js/api.js') }}"></script>
+<script src="{{ url_for('static', filename='js/task_detail.js') }}"></script>
+{% endblock %}

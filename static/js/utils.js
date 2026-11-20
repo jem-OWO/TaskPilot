@@ -97,6 +97,19 @@
     return prefix + mo + '월 ' + d + '일 (' + weekday + ') ' + m[4] + ':' + m[5];
   }
 
+  /**
+   * DB 마감 일시('YYYY-MM-DD HH:MM')를 날짜와 시간으로 분리합니다.
+   * null/빈 문자열이거나 형식이 유효하지 않으면 { due_date: '', due_time: '23:59' }를 반환합니다.
+   */
+  function splitDueDate(due) {
+    var fallback = { due_date: '', due_time: '23:59' };
+    if (typeof due !== 'string') return fallback;
+    var m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/.exec(due.trim());
+    if (!m) return fallback;
+    if (!isValidDate(m[1]) || !isValidTime(m[2])) return fallback;
+    return { due_date: m[1], due_time: m[2] };
+  }
+
   /** 공지 원문 분석 요청 전 클라이언트 입력값을 검증합니다. */
   function validateNoticeInput(rawNotice) {
     var text = typeof rawNotice === 'string' ? rawNotice : '';
@@ -193,6 +206,7 @@
     validateTaskForm: validateTaskForm,
     validateNoticeInput: validateNoticeInput,
     mergeNoticeAnalysis: mergeNoticeAnalysis,
+    splitDueDate: splitDueDate,
     formatDue: formatDue
   };
 

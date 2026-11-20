@@ -94,6 +94,11 @@ def task_new():
     return render_template("task_form.html")
 
 
+@app.route("/tasks/<int:task_id>")
+def task_detail(task_id):
+    return render_template("task_detail.html", task_id=task_id)
+
+
 @app.route("/api/tasks", methods=["GET"])
 def api_get_tasks():
     return jsonify(get_tasks()), 200
