@@ -3,6 +3,7 @@
   'use strict';
 
   var TITLE_MAX = 60;
+  var NOTICE_MAX = 20000;
   var WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
   var STATUS_META = {
@@ -96,13 +97,102 @@
     return prefix + mo + '월 ' + d + '일 (' + weekday + ') ' + m[4] + ':' + m[5];
   }
 
+  /** 공지 원문 분석 요청 전 클라이언트 입력값을 검증합니다. */
+  function validateNoticeInput(rawNotice) {
+    var text = typeof rawNotice === 'string' ? rawNotice : '';
+    if (!text.trim()) {
+      return { error: '분석할 강의 공지 원문을 먼저 입력해 주세요.', value: '' };
+    }
+    if (text.length > NOTICE_MAX) {
+      return {
+        error: '공지 원문은 최대 ' + NOTICE_MAX.toLocaleString() + '자까지 입력할 수 있습니다.',
+        value: text
+      };
+    }
+    return { error: null, value: text };
+  }
+
+  /**
+   * AI 공지 분석 결과(data)를 현재 폼 입력값과 병합하고 확인 필요 안내 목록을 반환합니다.
+   * - 유효한 문자열만 반영하고 null/빈 값은 기존 사용자 입력을 보존합니다.
+   * - 단, 날짜(due_date)가 추출되었으나 시간(due_time)이 null이면 기존 시간을 비웁니다.
+   * - raw_notice와 status는 변경하지 않습니다.
+   */
+  function mergeNoticeAnalysis(currentValues, data) {
+    var cur = currentValues || {};
+    var src = data && typeof data === 'object' ? data : {};
+
+    function cleanStr(v) {
+      return typeof v === 'string' ? v.trim() : '';
+    }
+
+    var extractedTitle = cleanStr(src.title);
+    var extractedCourse = cleanStr(src.course_name);
+    var extractedDate = cleanStr(src.due_date);
+    var extractedTime = cleanStr(src.due_time);
+
+    var reqItems = Array.isArray(src.requirements)
+      ? src.requirements.map(cleanStr).filter(Boolean)
+      : [];
+
+    var nextTitle = extractedTitle ? extractedTitle : String(cur.title == null ? '' : cur.title);
+    var nextCourse = extractedCourse ? extractedCourse : String(cur.course_name == null ? '' : cur.course_name);
+    var nextDate = String(cur.due_date == null ? '' : cur.due_date);
+    var nextTime = String(cur.due_time == null ? '' : cur.due_time);
+
+    if (extractedDate) {
+      nextDate = extractedDate;
+      nextTime = extractedTime ? extractedTime : '';
+    }
+
+    var nextRequirements = reqItems.length > 0
+      ? reqItems.join('\n')
+      : String(cur.requirements == null ? '' : cur.requirements);
+
+    var warnings = [];
+    function addWarning(msg) {
+      if (msg && warnings.indexOf(msg) === -1) warnings.push(msg);
+    }
+
+    if (Array.isArray(src.uncertain_fields)) {
+      src.uncertain_fields.map(cleanStr).filter(Boolean).forEach(addWarning);
+    }
+    if (!extractedCourse) {
+      addWarning('수강 과목명이 추출되지 않았습니다. 과목명을 확인해 주세요.');
+    }
+    if (!extractedDate) {
+      addWarning('마감일이 추출되지 않았습니다. 마감 날짜를 확인해 주세요.');
+    } else if (!extractedTime) {
+      addWarning('마감일은 있으나 마감 시간이 추출되지 않아 비워 두었습니다. 마감 시간을 직접 입력해 주세요.');
+    }
+    if (nextTitle.trim().length > TITLE_MAX) {
+      addWarning('추출된 과제명이 ' + TITLE_MAX + '자를 초과합니다(' + nextTitle.trim().length + '자). ' + TITLE_MAX + '자 이내로 수정해 주세요.');
+    }
+
+    return {
+      values: {
+        title: nextTitle,
+        course_name: nextCourse,
+        due_date: nextDate,
+        due_time: nextTime,
+        requirements: nextRequirements,
+        raw_notice: cur.raw_notice,
+        status: cur.status
+      },
+      warnings: warnings
+    };
+  }
+
   var utils = {
     TITLE_MAX: TITLE_MAX,
+    NOTICE_MAX: NOTICE_MAX,
     STATUS_META: STATUS_META,
     statusMeta: statusMeta,
     isValidDate: isValidDate,
     isValidTime: isValidTime,
     validateTaskForm: validateTaskForm,
+    validateNoticeInput: validateNoticeInput,
+    mergeNoticeAnalysis: mergeNoticeAnalysis,
     formatDue: formatDue
   };
 

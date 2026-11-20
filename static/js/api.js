@@ -49,7 +49,24 @@
     getTask: function (id) { return request('GET', '/api/tasks/' + encodeURIComponent(id)); },
     createTask: function (payload) { return request('POST', '/api/tasks', payload); },
     updateTask: function (id, payload) { return request('PUT', '/api/tasks/' + encodeURIComponent(id), payload); },
-    deleteTask: function (id) { return request('DELETE', '/api/tasks/' + encodeURIComponent(id)); }
+    deleteTask: function (id) { return request('DELETE', '/api/tasks/' + encodeURIComponent(id)); },
+    analyzeNotice: async function (rawNotice) {
+      var body = await request('POST', '/api/ai/analyze-notice', { raw_notice: rawNotice });
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        body.success !== true ||
+        !body.data ||
+        typeof body.data !== 'object' ||
+        Array.isArray(body.data)
+      ) {
+        var message = body && typeof body.error === 'string' && body.error.trim()
+          ? body.error
+          : 'AI 분석 결과를 해석할 수 없습니다.';
+        throw new ApiError(message, 502);
+      }
+      return body.data;
+    }
   };
 
   root.TaskPilot = root.TaskPilot || {};

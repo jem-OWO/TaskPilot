@@ -1,4 +1,4 @@
-/* 과제 등록 화면: 입력 검증 → POST /api/tasks → 대시보드 이동 */
+/* 과제 등록 화면: AI 공지 분석 자동 채우기 + 입력 검증 → POST /api/tasks → 대시보드 이동 */
 (function () {
   'use strict';
 
@@ -10,11 +10,15 @@
 
   var submitBtn = document.getElementById('submit-btn');
   var submitLabel = document.getElementById('submit-label');
+  var analyzeBtn = document.getElementById('analyze-btn');
+  var analyzeLabel = document.getElementById('analyze-label');
+  var analyzeFeedback = document.getElementById('analyze-feedback');
   var banner = document.getElementById('form-error');
   var counter = document.getElementById('title-counter');
   var requirementsField = document.getElementById('requirements');
   var FIELDS = ['title', 'due_date', 'due_time', 'status'];
   var isSubmitting = false;
+  var isAnalyzing = false;
 
   function el(name) { return document.getElementById(name); }
 
@@ -35,13 +39,15 @@
     };
   }
 
+  function clearFieldError(name) {
+    var err = el(name + '-error');
+    if (err) { err.textContent = ''; err.hidden = true; }
+    var input = el(name);
+    if (input) { input.classList.remove('is-invalid'); input.removeAttribute('aria-invalid'); }
+  }
+
   function clearErrors() {
-    FIELDS.forEach(function (name) {
-      var err = el(name + '-error');
-      if (err) { err.textContent = ''; err.hidden = true; }
-      var input = el(name);
-      if (input) { input.classList.remove('is-invalid'); input.removeAttribute('aria-invalid'); }
-    });
+    FIELDS.forEach(clearFieldError);
     banner.hidden = true;
     banner.textContent = '';
   }
@@ -59,11 +65,107 @@
     banner.scrollIntoView({ block: 'nearest' });
   }
 
+  function updateTitleCounter() {
+    var len = el('title').value.length;
+    counter.textContent = len + '/' + utils.TITLE_MAX;
+    counter.classList.toggle('is-over-limit', len > utils.TITLE_MAX);
+  }
+
+  function clearAnalyzeFeedback() {
+    if (!analyzeFeedback) return;
+    while (analyzeFeedback.firstChild) {
+      analyzeFeedback.removeChild(analyzeFeedback.firstChild);
+    }
+    analyzeFeedback.className = 'alert';
+    analyzeFeedback.hidden = true;
+  }
+
+  function renderAnalyzeFeedback(variant, titleText, items) {
+    if (!analyzeFeedback) return;
+    clearAnalyzeFeedback();
+    analyzeFeedback.classList.add('alert-' + variant);
+    analyzeFeedback.setAttribute('role', variant === 'error' ? 'alert' : 'status');
+
+    var heading = document.createElement('p');
+    heading.className = 'analyze-feedback-title';
+    heading.textContent = titleText;
+    analyzeFeedback.appendChild(heading);
+
+    if (Array.isArray(items) && items.length > 0) {
+      var list = document.createElement('ul');
+      list.className = 'analyze-feedback-list';
+      items.forEach(function (itemText) {
+        var li = document.createElement('li');
+        li.textContent = itemText;
+        list.appendChild(li);
+      });
+      analyzeFeedback.appendChild(list);
+    }
+
+    analyzeFeedback.hidden = false;
+  }
+
   function setSubmitting(value) {
     isSubmitting = value;
-    submitBtn.disabled = value;
+    submitBtn.disabled = value || isAnalyzing;
     submitBtn.setAttribute('aria-busy', value ? 'true' : 'false');
     submitLabel.textContent = value ? '등록 중...' : '과제 등록하기';
+    if (analyzeBtn) {
+      analyzeBtn.disabled = value || isAnalyzing;
+    }
+  }
+
+  function setAnalyzing(value) {
+    isAnalyzing = value;
+    if (analyzeBtn) {
+      analyzeBtn.disabled = value || isSubmitting;
+      analyzeBtn.setAttribute('aria-busy', value ? 'true' : 'false');
+    }
+    if (analyzeLabel) {
+      analyzeLabel.textContent = value ? 'AI 분석 중...' : 'AI로 공지 분석';
+    }
+    submitBtn.disabled = value || isSubmitting;
+  }
+
+  function applyAnalysisToForm(data) {
+    var merged = utils.mergeNoticeAnalysis(readValues(), data);
+    var next = merged.values;
+
+    // 60자 초과 제목도 브라우저 maxlength에 잘리지 않고 그대로 표시되도록 프로퍼티로 대입
+    el('title').value = next.title;
+    el('course_name').value = next.course_name;
+    el('due_date').value = next.due_date;
+    el('due_time').value = next.due_time;
+    el('requirements').value = next.requirements;
+
+    updateTitleCounter();
+
+    // 새 분석 결과로 유효해진 필드의 기존 검증 오류는 정리하고, 60자 초과 제목은 즉시 표시
+    var check = utils.validateTaskForm(readValues());
+    FIELDS.forEach(function (name) {
+      if (!check.errors[name]) {
+        clearFieldError(name);
+      }
+    });
+    if (next.title.trim().length > utils.TITLE_MAX) {
+      showFieldError('title', '과제명은 ' + utils.TITLE_MAX + '자 이내로 입력해 주세요.');
+    }
+    banner.hidden = true;
+    banner.textContent = '';
+
+    if (merged.warnings.length > 0) {
+      renderAnalyzeFeedback(
+        'warning',
+        'AI 분석 결과를 반영했습니다. 아래 항목을 확인하고 필요 시 수정해 주세요.',
+        merged.warnings
+      );
+    } else {
+      renderAnalyzeFeedback(
+        'success',
+        'AI 분석 결과가 모두 반영되었습니다. 내용을 확인한 뒤 과제를 등록해 주세요.',
+        []
+      );
+    }
   }
 
   // 입력 시 해당 필드의 오류를 지우고 글자 수를 갱신합니다.
@@ -71,21 +173,15 @@
     var input = el(name);
     if (!input) return;
     input.addEventListener('input', function () {
-      var err = el(name + '-error');
-      if (err) { err.textContent = ''; err.hidden = true; }
-      input.classList.remove('is-invalid');
-      input.removeAttribute('aria-invalid');
+      clearFieldError(name);
     });
   });
   form.querySelectorAll('input[name="status"]').forEach(function (radio) {
     radio.addEventListener('change', function () {
-      var err = el('status-error');
-      err.textContent = ''; err.hidden = true;
+      clearFieldError('status');
     });
   });
-  el('title').addEventListener('input', function () {
-    counter.textContent = el('title').value.length + '/' + utils.TITLE_MAX;
-  });
+  el('title').addEventListener('input', updateTitleCounter);
 
   // 제출 요구사항 빠른 추가 칩
   document.querySelectorAll('[data-requirement-chip]').forEach(function (chip) {
@@ -97,9 +193,37 @@
     });
   });
 
+  // AI 공지 분석 버튼 클릭
+  if (analyzeBtn) {
+    analyzeBtn.addEventListener('click', async function () {
+      if (isAnalyzing || isSubmitting) return;
+
+      var check = utils.validateNoticeInput(el('raw_notice').value);
+      if (check.error) {
+        renderAnalyzeFeedback('error', check.error, []);
+        el('raw_notice').focus();
+        return;
+      }
+
+      clearAnalyzeFeedback();
+      setAnalyzing(true);
+      try {
+        var analysisData = await api.analyzeNotice(check.value);
+        applyAnalysisToForm(analysisData);
+      } catch (e) {
+        var msg = e && e.message
+          ? e.message
+          : 'AI 공지 분석에 실패했습니다. 잠시 후 다시 시도해 주세요.';
+        renderAnalyzeFeedback('error', msg, []);
+      } finally {
+        setAnalyzing(false);
+      }
+    });
+  }
+
   form.addEventListener('submit', async function (event) {
     event.preventDefault();
-    if (isSubmitting) return;  // 중복 제출 방지
+    if (isSubmitting || isAnalyzing) return;  // 중복 제출 및 분석 중 제출 방지
 
     clearErrors();
     var result = utils.validateTaskForm(readValues());
