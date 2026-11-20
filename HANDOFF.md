@@ -19,7 +19,7 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
-### 최근 작업 기록 (2026-11-21): 과제 상세 조회 화면 구현 (`/tasks/<id>`)
+### 최근 작업 기록 (2026-11-21): 과제 상세 조회 화면 및 대시보드 카드 링크 연결 (`/tasks/<id>`)
 
 - **이번 작업에서 구현/수정한 내용:**
   1. **Flask 상세 페이지 라우트 추가 (`app.py`):**
@@ -29,21 +29,24 @@
   3. **과제 상세 조회 템플릿·스크립트·스타일 구현 (`templates/task_detail.html`, `static/js/task_detail.js`, `static/css/pages.css`):**
      - 페이지 로드 시 `api.getTask(taskId)`를 호출해 과제명, 과목명, 상태 배지(`utils.statusMeta`), 마감 일시(`utils.formatDue`), 등록 일시, 제출 요구사항(줄바꿈 유지), 강의 공지 원문(없으면 섹션 숨김), 대시보드 복귀 링크를 렌더링합니다.
      - 로딩 상태 표시, 404(존재하지 않는 과제) 안내 및 대시보드 복귀 링크, 일반 API 오류 안내 및 다시 시도 버튼을 구현하고 모든 사용자 데이터는 `textContent`로만 삽입해 XSS를 방어합니다.
+  4. **대시보드 과제 카드 → 상세 페이지 링크 연결 (`static/js/dashboard.js`, `static/css/pages.css`):**
+     - `dashboard.js`의 `renderCard(task)`에서 각 `<li>` 내부를 시맨틱 `<a class="task-item card card-interactive" href="/tasks/<task_id>">`로 구성해 클릭 및 키보드(`Tab` / `Enter`)로 상세 페이지로 이동할 수 있게 했습니다.
+     - `pages.css`의 `.task-item`에 `color: inherit; text-decoration: none;` 및 `:focus-visible { outline: none; box-shadow: var(--focus-ring); }`를 추가해 기존 카드 레이아웃·타이포그래피·색상을 그대로 유지했습니다.
 - **변경된 파일과 역할:**
   - `app.py`: `GET /tasks/<int:task_id>` 페이지 라우트 추가
   - `static/js/utils.js`: `splitDueDate(due)` 유틸리티 함수 추가
+  - `static/js/dashboard.js`: 대시보드 과제 카드를 `/tasks/<task_id>` 시맨틱 링크(`<a>`)로 연결
   - `templates/task_detail.html` *(신규)*: 과제 상세 조회 화면 템플릿
   - `static/js/task_detail.js` *(신규)*: 과제 상세 데이터 로드, 상태별 화면(로딩/정상/404/오류) 렌더링
-  - `static/css/pages.css`: 상세 카드(`.detail-card`), 메타 정보(`.detail-meta`), 줄바꿈 텍스트(`.detail-pre`), 공지 원문 박스(`.detail-notice-box`) 스타일 추가
+  - `static/css/pages.css`: 대시보드 카드 링크 스타일(`.task-item`), 상세 카드(`.detail-card`), 메타 정보(`.detail-meta`), 줄바꿈 텍스트(`.detail-pre`), 공지 원문 박스(`.detail-notice-box`) 스타일 추가
 - **실행한 테스트와 결과:**
-  - 프론트엔드 Headless Chrome DOM 통합 테스트: JS 문법 검사(5개 파일), `splitDueDate()`(정상/null/잘못된 형식), Flask `/tasks/<id>` 렌더링, 로딩 상태, 상세 데이터 및 줄바꿈 렌더링, 공지 원문 없을 때 숨김, 404/500 오류 처리 및 재시도, XSS 방어 모두 통과(`ALL_DETAIL_TESTS_PASSED`)
+  - 프론트엔드 Headless Chrome DOM 통합 테스트: JS 문법 검사(5개 파일), 대시보드 카드 링크(`href="/tasks/<id>"`), 키보드 포커스(`Tab`/`Enter`), hover/focus-visible 스타일 및 기존 카드 타이포그래피·색상 유지, `splitDueDate()`, 상세 화면 렌더링·404/500 오류 처리·XSS 방어 모두 통과(`ALL_DASHBOARD_LINK_TESTS_PASSED`, `ALL_DETAIL_TESTS_PASSED`)
   - 백엔드/회귀 테스트: `python tests/test_gemini_service.py` → 14개 테스트 모두 통과(`OK`)
 - **현재 확인된 문제와 미해결 사항:**
-  - 대시보드(`index.html`, `dashboard.js`)에서 각 과제 카드를 클릭해 `/tasks/<id>`로 이동하는 링크 연결과 상세 화면 내 과제 수정·삭제·상태 변경 기능은 다음 단계에서 구현 예정
+  - 상세 화면 내 과제 상태 변경, 과제 정보 수정, 삭제 및 삭제 확인 모달 기능은 다음 단계에서 구현 예정
   - 실제 Gemini API 호출(`--live`)은 Google 서버 측 `gemini-3.8-flash` 과부하 완화 시점에 확인 필요
 - **다음 작업에서 진행할 항목:**
-  - 대시보드 과제 카드 → 상세 페이지(`/tasks/<id>`) 클릭 이동 연결
-  - 과제 상세 화면 내 상태 변경, 정보 수정, 삭제 및 삭제 확인 모달 구현
+  - 과제 상세 화면(`/tasks/<id>`) 내 상태 변경, 정보 수정, 삭제 및 삭제 확인 모달 구현
 
 ### 1. 프로젝트 구조와 각 파일의 역할
 
@@ -65,7 +68,7 @@
   - 응답 필드는 `title`, `course_name`, `due_date`(YYYY-MM-DD), `due_time`(HH:MM), `requirements[]`, `uncertain_fields[]` 6개입니다.
   - 공지 원문은 `<raw_notice>` 태그로 감싸 프롬프트 인젝션을 막고, 시스템 프롬프트에 서울 시각과 9가지 분석 원칙을 넣었습니다.
   - 입력은 최대 20,000자이고, 분석 결과는 DB에 자동 저장하지 않습니다.
-- **현재 Git 작업 트리 상태:** 과제 상세 조회 화면 구현 변경 사항(`app.py`, `static/js/utils.js`, `static/css/pages.css`, `templates/task_detail.html`, `static/js/task_detail.js`, `HANDOFF.md`)은 **아직 커밋되지 않은 상태(uncommitted changes in working tree)**입니다.
+- **현재 Git 작업 트리 상태:** 대시보드 과제 카드 → 상세 페이지 링크 연결 변경 사항(`static/js/dashboard.js`, `static/css/pages.css`, `HANDOFF.md`)은 **아직 커밋되지 않은 상태(uncommitted changes in working tree)**입니다.
 
 ### 3. Gemini API 연동 상태
 
@@ -85,7 +88,7 @@
 
 ### 5. 미구현 항목과 정리할 점
 
-- 과제 상세 조회 화면(`/tasks/<id>`)은 구현되었으나, 대시보드 카드에서의 클릭 이동 연결과 상세 화면 내 과제 수정·삭제·상태 변경 UI는 아직 없습니다.
+- 과제 상세 조회 화면(`/tasks/<id>`) 및 대시보드 카드 클릭 이동은 구현되었으나, 상세 화면 내 과제 수정·삭제·상태 변경 UI는 아직 없습니다.
 - `checklists` 테이블은 만들어져 있지만 API와 화면이 없습니다([db.py#L25-L33](file:///c:/Projects/TaskPilot/db.py#L25-L33)).
 - "전체 과제"와 "설정" 탭은 비활성 상태입니다([base.html#L15-L20](file:///c:/Projects/TaskPilot/templates/base.html#L15-L20)).
 - 기타 정리할 점:

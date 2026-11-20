@@ -22,15 +22,23 @@
 
   function renderCard(task) {
     var meta = utils.statusMeta(task.status);
-    var item = make('li', 'task-item card');
+    var item = make('li');
+    var hasValidId = task && task.id !== undefined && task.id !== null && String(task.id).trim() !== '';
+    var card = hasValidId
+      ? make('a', 'task-item card card-interactive')
+      : make('div', 'task-item card');
+    if (hasValidId) {
+      card.href = '/tasks/' + encodeURIComponent(String(task.id).trim());
+    }
 
     var head = make('div', 'task-head');
     head.appendChild(make('span', 'task-course', task.course_name || '과목 미지정'));
     head.appendChild(make('span', 'badge ' + meta.badge, meta.label));
-    item.appendChild(head);
+    card.appendChild(head);
 
-    item.appendChild(make('h3', 'task-title', task.title));
-    item.appendChild(make('p', 'task-due', '마감 ' + utils.formatDue(task.due_date)));
+    card.appendChild(make('h3', 'task-title', task.title));
+    card.appendChild(make('p', 'task-due', '마감 ' + utils.formatDue(task.due_date)));
+    item.appendChild(card);
     return item;
   }
 

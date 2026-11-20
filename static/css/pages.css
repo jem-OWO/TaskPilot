@@ -130,7 +130,17 @@
 .section-count { color: var(--color-text-muted); font-size: var(--text-body-sm); }
 
 .task-list { display: flex; flex-direction: column; gap: var(--space-sm); margin: 0; padding: 0; list-style: none; }
-.task-item { display: flex; flex-direction: column; gap: var(--space-sm); }
+.task-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  color: inherit;
+  text-decoration: none;
+}
+.task-item:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
 .task-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
 .task-course {
   min-width: 0;
