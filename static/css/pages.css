@@ -232,6 +232,10 @@
   border-radius: var(--radius);
   white-space: pre-wrap;
 }
+.detail-actions { flex-wrap: wrap; }
+.detail-actions .btn { flex: 1 1 auto; }
+.modal-body p { margin: 0; color: var(--color-text); }
+.modal-error { margin-top: var(--space-md); }
 
 @media (max-width: 480px) {
   .detail-meta { grid-template-columns: 1fr; }

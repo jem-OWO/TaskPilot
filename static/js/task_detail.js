@@ -16,6 +16,7 @@
   var currentTask = null;
   var isSaving = false;
   var isUpdatingStatus = false;
+  var isDeleting = false;
   var EDIT_FIELDS = ['title', 'due_date', 'due_time'];
 
   function el(id) { return document.getElementById(id); }
@@ -29,6 +30,13 @@
   var editBanner = el('edit-form-error');
   var editTitleCounter = el('edit-title-counter');
   var editRequirementsField = el('edit-requirements');
+  var deleteOpenBtn = el('delete-open-btn');
+  var deleteModalBackdrop = el('delete-modal-backdrop');
+  var deleteModalTaskTitle = el('delete-modal-task-title');
+  var deleteModalError = el('delete-modal-error');
+  var deleteCancelBtn = el('delete-cancel-btn');
+  var deleteConfirmBtn = el('delete-confirm-btn');
+  var deleteConfirmLabel = el('delete-confirm-label');
 
   function make(tag, className, text) {
     var node = document.createElement(tag);
@@ -208,7 +216,7 @@
   }
 
   function enterEditMode() {
-    if (!currentTask || !editForm || isSaving || isUpdatingStatus) return;
+    if (!currentTask || !editForm || isSaving || isUpdatingStatus || isDeleting) return;
     hideNotice();
     clearEditErrors();
     populateEditFormFromCurrentTask();
@@ -218,7 +226,7 @@
   }
 
   function exitEditMode() {
-    if (!editForm || isSaving || isUpdatingStatus) return;
+    if (!editForm || isSaving || isUpdatingStatus || isDeleting) return;
     clearEditErrors();
     populateEditFormFromCurrentTask();
     editForm.hidden = true;
@@ -236,43 +244,119 @@
     };
   }
 
-  function setSaving(value) {
-    isSaving = value;
-    if (editSubmitBtn) {
-      editSubmitBtn.disabled = value;
-      editSubmitBtn.setAttribute('aria-busy', value ? 'true' : 'false');
-    }
-    if (editSubmitLabel) {
-      editSubmitLabel.textContent = value ? '저장 중...' : '저장';
-    }
-    if (editCancelBtn) {
-      editCancelBtn.disabled = value;
-    }
+  function syncControlLocks() {
+    var anyBusy = isSaving || isUpdatingStatus || isDeleting;
     if (editOpenBtn) {
-      editOpenBtn.disabled = value || isUpdatingStatus;
+      editOpenBtn.disabled = anyBusy;
+    }
+    if (deleteOpenBtn) {
+      deleteOpenBtn.disabled = anyBusy;
     }
     statusRadios.forEach(function (radio) {
-      radio.disabled = value || isUpdatingStatus;
+      radio.disabled = anyBusy;
     });
+    if (statusGroup) {
+      statusGroup.setAttribute('aria-busy', isUpdatingStatus ? 'true' : 'false');
+    }
+    if (editSubmitBtn) {
+      editSubmitBtn.disabled = isSaving || isDeleting;
+      editSubmitBtn.setAttribute('aria-busy', isSaving ? 'true' : 'false');
+    }
+    if (editSubmitLabel) {
+      editSubmitLabel.textContent = isSaving ? '저장 중...' : '저장';
+    }
+    if (editCancelBtn) {
+      editCancelBtn.disabled = isSaving || isDeleting;
+    }
+    if (deleteConfirmBtn) {
+      deleteConfirmBtn.disabled = isDeleting;
+      deleteConfirmBtn.setAttribute('aria-busy', isDeleting ? 'true' : 'false');
+    }
+    if (deleteConfirmLabel) {
+      deleteConfirmLabel.textContent = isDeleting ? '삭제 중...' : '과제 삭제';
+    }
+    if (deleteCancelBtn) {
+      deleteCancelBtn.disabled = isDeleting;
+    }
+  }
+
+  function setSaving(value) {
+    isSaving = value;
+    syncControlLocks();
   }
 
   function setUpdatingStatus(value) {
     isUpdatingStatus = value;
-    statusRadios.forEach(function (radio) {
-      radio.disabled = value || isSaving;
-    });
-    if (statusGroup) {
-      statusGroup.setAttribute('aria-busy', value ? 'true' : 'false');
+    syncControlLocks();
+  }
+
+  function setDeleting(value) {
+    isDeleting = value;
+    syncControlLocks();
+  }
+
+  function hideDeleteModalError() {
+    if (!deleteModalError) return;
+    deleteModalError.textContent = '';
+    deleteModalError.hidden = true;
+  }
+
+  function showDeleteModalError(message) {
+    if (!deleteModalError) return;
+    deleteModalError.textContent = message;
+    deleteModalError.hidden = false;
+  }
+
+  function isDeleteModalOpen() {
+    return Boolean(
+      deleteModalBackdrop &&
+      !deleteModalBackdrop.hidden &&
+      deleteModalBackdrop.classList.contains('is-open')
+    );
+  }
+
+  function openDeleteModal() {
+    if (!currentTask || !deleteModalBackdrop || isSaving || isUpdatingStatus || isDeleting) return;
+    hideDeleteModalError();
+    if (deleteModalTaskTitle) {
+      deleteModalTaskTitle.textContent = currentTask.title || '';
     }
-    if (editOpenBtn) {
-      editOpenBtn.disabled = value || isSaving;
+    deleteModalBackdrop.hidden = false;
+    deleteModalBackdrop.classList.add('is-open');
+    if (deleteCancelBtn) {
+      deleteCancelBtn.focus();
+    }
+  }
+
+  function closeDeleteModal() {
+    if (!deleteModalBackdrop || isDeleting) return;
+    deleteModalBackdrop.classList.remove('is-open');
+    deleteModalBackdrop.hidden = true;
+    hideDeleteModalError();
+    if (deleteOpenBtn) {
+      deleteOpenBtn.focus();
+    }
+  }
+
+  async function handleDeleteConfirm() {
+    if (isDeleting || isSaving || isUpdatingStatus || !currentTask) return;
+    hideDeleteModalError();
+    setDeleting(true);
+    try {
+      await api.deleteTask(taskId);
+      window.location.assign('/');
+    } catch (e) {
+      showDeleteModalError(
+        e && e.message ? e.message : '과제를 삭제하지 못했습니다.'
+      );
+      setDeleting(false);
     }
   }
 
   async function handleStatusChange(event) {
     var radio = event.target;
     if (!radio || !radio.checked) return;
-    if (isUpdatingStatus || isSaving || !currentTask) {
+    if (isUpdatingStatus || isSaving || isDeleting || !currentTask) {
       if (currentTask) syncStatusRadios(currentTask.status);
       return;
     }
@@ -301,6 +385,51 @@
 
   statusRadios.forEach(function (radio) {
     radio.addEventListener('change', handleStatusChange);
+  });
+
+  if (deleteOpenBtn) {
+    deleteOpenBtn.addEventListener('click', openDeleteModal);
+  }
+  if (deleteCancelBtn) {
+    deleteCancelBtn.addEventListener('click', closeDeleteModal);
+  }
+  if (deleteConfirmBtn) {
+    deleteConfirmBtn.addEventListener('click', handleDeleteConfirm);
+  }
+  if (deleteModalBackdrop) {
+    deleteModalBackdrop.addEventListener('click', function (event) {
+      if (event.target === deleteModalBackdrop && !isDeleting) {
+        closeDeleteModal();
+      }
+    });
+  }
+
+  document.addEventListener('keydown', function (event) {
+    if (!isDeleteModalOpen()) return;
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (!isDeleting) {
+        closeDeleteModal();
+      }
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      var focusable = [deleteCancelBtn, deleteConfirmBtn].filter(function (btn) {
+        return btn && !btn.disabled;
+      });
+      event.preventDefault();
+      if (focusable.length === 0) return;
+      var idx = focusable.indexOf(document.activeElement);
+      if (event.shiftKey) {
+        var prevIdx = idx <= 0 ? focusable.length - 1 : idx - 1;
+        focusable[prevIdx].focus();
+      } else {
+        var nextIdx = (idx === -1 || idx >= focusable.length - 1) ? 0 : idx + 1;
+        focusable[nextIdx].focus();
+      }
+    }
   });
 
   if (editOpenBtn) {
@@ -337,7 +466,7 @@
 
     editForm.addEventListener('submit', async function (event) {
       event.preventDefault();
-      if (isSaving || isUpdatingStatus || !currentTask) return;
+      if (isSaving || isUpdatingStatus || isDeleting || !currentTask) return;
 
       clearEditErrors();
       var result = utils.validateTaskForm(readEditValues());

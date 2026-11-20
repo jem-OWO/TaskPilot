@@ -71,6 +71,7 @@
         <div class="form-actions detail-actions">
             <a class="btn btn-outline" href="{{ url_for('index') }}">대시보드로 돌아가기</a>
             <button class="btn btn-primary" id="edit-open-btn" type="button">과제 수정</button>
+            <button class="btn btn-danger" id="delete-open-btn" type="button">과제 삭제</button>
         </div>
     </article>
 
@@ -130,6 +131,22 @@
             </button>
         </div>
     </form>
+
+    <div id="delete-modal-backdrop" class="modal-backdrop" hidden>
+        <div class="modal" id="delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title" aria-describedby="delete-modal-desc">
+            <h2 class="modal-title" id="delete-modal-title">삭제 확인</h2>
+            <div class="modal-body" id="delete-modal-desc">
+                <p><strong id="delete-modal-task-title"></strong> 과제를 삭제하시겠습니까? 삭제된 과제는 복구할 수 없습니다.</p>
+                <div id="delete-modal-error" class="alert alert-error modal-error" role="alert" hidden></div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" id="delete-cancel-btn" type="button">취소</button>
+                <button class="btn btn-danger" id="delete-confirm-btn" type="button" aria-busy="false">
+                    <span id="delete-confirm-label">과제 삭제</span>
+                </button>
+            </div>
+        </div>
+    </div>
 </div>
 {% endblock %}
 
