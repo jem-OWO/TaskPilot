@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -116,6 +117,28 @@ class ChecklistDbTest(IsolatedDbTestCase):
         self.assertEqual(db.get_checklists(self.task_id), [])
         # 다른 과제의 체크리스트는 보존되어야 함
         self.assertIsNotNone(db.get_checklist(other_cid))
+
+    def test_09_out_of_range_ids_skip_sqlite_queries(self) -> None:
+        """SQLite 정수 범위 초과 및 비양수 ID는 SQLite 쿼리 없이 안전하게 처리."""
+        for bad_id in (0, -1, -(2**63) - 1, 2**63, True):
+            with self.subTest(bad_id=bad_id):
+                with patch("db.get_db_context") as mock_ctx:
+                    self.assertIsNone(db.get_task(bad_id))
+                    self.assertIs(db.update_task(bad_id, title="수정"), False)
+                    self.assertIs(db.delete_task(bad_id), False)
+                    self.assertEqual(db.get_checklists(bad_id), [])
+                    self.assertIsNone(db.get_checklist(bad_id))
+                    self.assertIsNone(db.update_checklist(bad_id, is_done=True))
+                    self.assertIs(db.delete_checklist(bad_id), False)
+                    with self.assertRaises(LookupError):
+                        db.create_checklist(bad_id, "항목")
+                    mock_ctx.assert_not_called()
+
+        # SQLite 최대 64비트 양의 정수(9223372036854775807)는 OverflowError 없이 정상 처리
+        max_id = 2**63 - 1
+        self.assertIsNone(db.get_task(max_id))
+        self.assertEqual(db.get_checklists(max_id), [])
+        self.assertIsNone(db.get_checklist(max_id))
 
 
 class ChecklistApiTest(IsolatedDbTestCase):
@@ -289,6 +312,73 @@ class ChecklistApiTest(IsolatedDbTestCase):
         ).get_json()
         self.assertEqual(self.client.delete(f"/api/tasks/{self.task_id}").status_code, 200)
         self.assertIsNone(db.get_checklist(item2["id"]))
+
+    def test_05_large_and_zero_ids_return_404_without_overflow(self) -> None:
+        """9223372036854775808 등 대용량/비양수 ID에서 500 없이 SQLite 쿼리 차단 및 404 반환."""
+        overflow_id = 9223372036854775808  # SQLITE_MAX_INT + 1 (2**63)
+        item = self.client.post(
+            f"/api/tasks/{self.task_id}/checklists", json={"content": "정상 항목"}
+        ).get_json()
+        cid = item["id"]
+
+        for bad_id in (overflow_id, 0):
+            with self.subTest(bad_id=bad_id):
+                with patch("db.get_db_context") as mock_ctx:
+                    r_task_get = self.client.get(f"/api/tasks/{bad_id}")
+                    r_task_put = self.client.put(f"/api/tasks/{bad_id}", json={"title": "수정"})
+                    r_task_del = self.client.delete(f"/api/tasks/{bad_id}")
+                    r_cl_get = self.client.get(f"/api/tasks/{bad_id}/checklists")
+                    r_cl_post = self.client.post(
+                        f"/api/tasks/{bad_id}/checklists", json={"content": "항목"}
+                    )
+                    r_cl_put_t = self.client.put(
+                        f"/api/tasks/{bad_id}/checklists/{cid}", json={"is_done": True}
+                    )
+                    r_cl_del_t = self.client.delete(
+                        f"/api/tasks/{bad_id}/checklists/{cid}"
+                    )
+
+                    for res in (
+                        r_task_get,
+                        r_task_put,
+                        r_task_del,
+                        r_cl_get,
+                        r_cl_post,
+                        r_cl_put_t,
+                        r_cl_del_t,
+                    ):
+                        self.assertEqual(res.status_code, 404)
+                        self.assertIsInstance(res.get_json().get("error"), str)
+
+                    mock_ctx.assert_not_called()
+
+                # 유효한 task_id + 범위 초과 checklist_id: checklists 테이블 쿼리 없이 404 반환
+                with patch("app.get_checklist") as mock_get_cl, patch(
+                    "app.update_checklist"
+                ) as mock_upd_cl, patch("app.delete_checklist") as mock_del_cl:
+                    r_cl_put_c = self.client.put(
+                        f"/api/tasks/{self.task_id}/checklists/{bad_id}",
+                        json={"is_done": True},
+                    )
+                    r_cl_del_c = self.client.delete(
+                        f"/api/tasks/{self.task_id}/checklists/{bad_id}"
+                    )
+                    self.assertEqual(r_cl_put_c.status_code, 404)
+                    self.assertEqual(r_cl_del_c.status_code, 404)
+                    mock_get_cl.assert_not_called()
+                    mock_upd_cl.assert_not_called()
+                    mock_del_cl.assert_not_called()
+
+        # SQLite 최대 64비트 양의 정수(9223372036854775807) 경계값에서도 500 없이 404 반환
+        max_id = 9223372036854775807
+        self.assertEqual(self.client.get(f"/api/tasks/{max_id}").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/tasks/{max_id}/checklists").status_code, 404)
+        self.assertEqual(
+            self.client.put(
+                f"/api/tasks/{self.task_id}/checklists/{max_id}", json={"is_done": True}
+            ).status_code,
+            404,
+        )
 
 
 if __name__ == "__main__":

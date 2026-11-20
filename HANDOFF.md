@@ -19,34 +19,28 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
-### 최근 작업 기록 (2026-11-21): 체크리스트 프론트엔드 JavaScript 기능 구현 및 전체 연동 완료
+### 최근 작업 기록 (2026-11-21): M1 대용량 정수 ID `OverflowError` 방지 구현
 
 - **이번 작업에서 구현/수정한 내용:**
-  1. **체크리스트 상태 관리 및 조회 (`static/js/task_detail.js`):**
-     - `checklistItems`, `isLoadingChecklists`, `isCreatingChecklist`, `editingChecklistId`, `editingChecklistDraft`, `busyChecklistIds`, `checklistLoadSeq` 상태를 도입해 기존 과제 상태(`currentTask`, `isSaving`, `isUpdatingStatus`, `isDeleting`)와 충돌 없이 동작하도록 구성했습니다.
-     - `load()`에서 `api.getTask(taskId)` 성공 후에만 `loadChecklists()`를 호출하며(404 과제 시 미호출), 조회 중 `#checklist-loading` 표시, 빈 목록 시 `#checklist-empty` 표시, 조회 실패 시 `#checklist-error`만 표시해 과제 상세 화면 전체가 깨지지 않도록 처리했습니다.
-  2. **렌더링 및 CRUD 이벤트 (`static/js/task_detail.js`, `static/css/pages.css`):**
-     - `#checklist-item-template` 복제 및 `textContent` 전용 렌더링으로 XSS를 차단하고, `#checklist-list`에 이벤트 위임(`change` / `input` / `keydown` / `click`)을 적용했습니다.
-     - 항목 추가(`#checklist-add-form` submit): 공백 차단, 중복 제출 방지, 실패 시 입력값 보존, 성공 시 입력창 초기화 및 목록·진행률 갱신.
-     - 완료 토글(`[data-checklist-toggle]`): `api.updateChecklist(..., { is_done })` 호출, `.is-done` 토글, 항목별 중복 요청 방지, 실패 시 체크 상태 롤백.
-     - 인라인 수정(`[data-checklist-edit]`): 다른 항목 편집 중 전환 시 상태 초기화, 미변경·공백 저장 시 API 미호출, `Enter` 저장/`Escape` 취소, 실패 시 입력값(`editingChecklistDraft`) 보존, `.checklist-edit-form`/`.checklist-edit-input` 스타일 추가.
-     - 항목 삭제(`[data-checklist-delete]`): `window.confirm()` 확인 후 `api.deleteChecklist()` 호출, 실패 시 목록 유지, 성공 시 제거 및 진행률 갱신.
-  3. **진행률 갱신 및 과제 삭제 중 잠금 (`static/js/task_detail.js`):**
-     - `updateChecklistProgress()`로 `#checklist-done-count`, `#checklist-total-count`, `#checklist-percent`, `#checklist-progress-bar`(`width` 및 100% 시 `.is-complete`), `#checklist-progress`(`aria-valuenow`)를 0% 포함 실시간 갱신합니다.
-     - `syncControlLocks()`에서 `isDeleting === true`일 때 `#checklist-new-input`, `#checklist-add-btn`, 항목별 체크박스·수정·삭제 버튼을 모두 비활성화하고 삭제 실패 시 복구합니다.
+  1. **SQLite 64비트 양의 정수 ID 검증 함수 추가 (`db.py`):**
+     - `SQLITE_MIN_INT = -(2**63)`, `SQLITE_MAX_INT = 2**63 - 1` 상수와 `is_valid_id(value)`(`isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= SQLITE_MAX_INT`)를 추가했습니다.
+     - `get_task`, `update_task`, `delete_task`, `get_checklists`, `get_checklist`, `create_checklist`, `update_checklist`, `delete_checklist` 모두 범위 밖 ID 입력 시 SQLite 쿼리를 실행하지 않고 즉시 안전하게 반환(`None`/`False`/`[]`/`LookupError`)하도록 방어했습니다.
+  2. **API 경계 ID 검증 적용 (`app.py`):**
+     - 과제(`GET`/`PUT`/`DELETE /api/tasks/<task_id>`) 및 체크리스트(`GET`/`POST /api/tasks/<task_id>/checklists`, `PUT`/`DELETE /api/tasks/<task_id>/checklists/<checklist_id>`) 라우트에서 SQLite 호출 전 `is_valid_id()`를 검사해 범위 밖 ID에 대해 HTTP 500 대신 기존 계약과 동일한 HTTP 404 JSON(`{"error": ...}`)을 반환합니다.
+  3. **대용량 및 비양수 ID 테스트 추가 (`tests/test_checklist_api.py`):**
+     - `ChecklistDbTest.test_09_out_of_range_ids_skip_sqlite_queries` 및 `ChecklistApiTest.test_05_large_and_zero_ids_return_404_without_overflow`를 추가해 `9223372036854775808`(2^63), `0`, `-1`, 경계값 `9223372036854775807`에서 `OverflowError` 없이 SQLite 미호출 및 404 반환을 검증했습니다.
 - **변경된 파일과 역할:**
-  - `static/js/task_detail.js`: 체크리스트 상태 관리, 조회·렌더링·추가·완료 토글·인라인 수정·삭제, 진행률 계산 및 삭제 중 잠금 연동 구현
-  - `static/css/pages.css`: 인라인 수정 폼(`.checklist-edit-form`, `.checklist-edit-input`) 및 모바일 반응형 스타일 추가
+  - `db.py`: `SQLITE_MIN_INT`, `SQLITE_MAX_INT`, `is_valid_id()` 추가 및 모든 ID 기반 함수 방어 적용
+  - `app.py`: 과제·체크리스트 API 라우트 경계에서 `is_valid_id()` 검증 및 일관된 404 반환
+  - `tests/test_checklist_api.py`: 대용량·비양수 ID 차단 및 SQLite 미호출 검증 테스트 2개 추가
 - **실행한 테스트와 결과:**
-  - 프론트엔드 Headless Chrome DOM 통합 테스트: 1~14번 항목(목록/빈 목록/조회 실패/과제 404 시 미요청, 추가 성공·실패·공백 차단·중복 방지, 토글 성공·실패 롤백, 인라인 수정 전환·취소·실패 보존·성공, 삭제 확인/실패/성공, 0%·33%·100% 진행률, 과제 삭제 중 잠금 및 실패 후 복구, XSS 방어, 기존 과제 수정·상태 변경 회귀) 모두 통과(`ALL_CHECKLIST_JS_TESTS_PASSED`)
-  - 백엔드 전체 테스트: `python -m unittest discover -s tests -v` → 26개 모두 통과(`OK`)
+  - 전체 테스트: `python -m unittest discover -s tests -v` → **28개 모두 통과(`OK`)**
 - **현재 확인된 문제와 미해결 사항:**
-  - 과제 및 체크리스트 백엔드·프론트엔드 전체 CRUD 연동 완료
-  - M1(매우 큰 정수 ID 입력 시 `OverflowError` → 500)은 별도 작업으로 처리 예정
+  - M1(대용량 정수 ID `OverflowError` → 500) 해결 완료
   - 실제 Gemini API 호출(`--live`)은 Google 서버 측 `gemini-3.8-flash` 과부하 완화 시점에 확인 필요
   - 상단/하단 내비게이션의 "전체 과제"와 "설정" 탭은 아직 미구현(비활성 상태)
 - **다음 작업에서 진행할 항목:**
-  - 전체 과제 필터/검색 뷰 또는 설정 페이지 구현, 또는 M1(`OverflowError` 404 처리) 보완 및 커밋 정리
+  - 전체 과제 필터/검색 뷰 또는 설정 페이지 구현, 혹은 현재까지 변경 사항 커밋 정리
 
 ### 1. 프로젝트 구조와 각 파일의 역할
 
@@ -56,7 +50,7 @@
 | [db.py](file:///c:/Projects/TaskPilot/db.py)                                               | SQLite 연결, 테이블 생성(`tasks`, `checklists`), 과제·체크리스트 CRUD와 입력 검증(제목, 상태, `YYYY-MM-DD HH:MM` 마감일, `content`/`is_done`) |
 | [services/gemini_service.py](file:///c:/Projects/TaskPilot/services/gemini_service.py)     | Gemini 공지 분석. 프롬프트 생성, JSON 스키마, 재시도 설정(`HttpOptions`), 응답 검증, 오류 분류(400/429/502/503/504), API 키 마스킹 |
 | [tests/test_gemini_service.py](file:///c:/Projects/TaskPilot/tests/test_gemini_service.py) | 가짜 응답(Mock)을 쓰는 Gemini 테스트 13개, CRUD 회귀 테스트 1개, 실제 호출 테스트(`--live`)                             |
-| [tests/test_checklist_api.py](file:///c:/Projects/TaskPilot/tests/test_checklist_api.py)   | 체크리스트 DB 단위 테스트 8개 및 Flask API 통합·소속 검증·Cascade 삭제 테스트 4개                                        |
+| [tests/test_checklist_api.py](file:///c:/Projects/TaskPilot/tests/test_checklist_api.py)   | 체크리스트 DB 단위 테스트 9개 및 Flask API 통합·소속 검증·Cascade·대용량 ID 차단 테스트 5개                            |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                         | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
 | `templates/`                                                                               | `base.html`(공통 레이아웃, 하단 탭), `index.html`(대시보드), `task_form.html`(과제 등록), `task_detail.html`(과제 상세) |
 | `static/js/`                                                                               | `api.js`(fetch 래퍼·체크리스트 API), `utils.js`(폼 검증, 날짜 분리/표시), `dashboard.js`(목록 표시), `task_form.js`(등록·AI 분석), `task_detail.js`(상세 조회·수정·상태 변경·삭제·체크리스트) |
@@ -70,7 +64,7 @@
   - 응답 필드는 `title`, `course_name`, `due_date`(YYYY-MM-DD), `due_time`(HH:MM), `requirements[]`, `uncertain_fields[]` 6개입니다.
   - 공지 원문은 `<raw_notice>` 태그로 감싸 프롬프트 인젝션을 막고, 시스템 프롬프트에 서울 시각과 9가지 분석 원칙을 넣었습니다.
   - 입력은 최대 20,000자이고, 분석 결과는 DB에 자동 저장하지 않습니다.
-- **현재 Git 작업 트리 상태:** 체크리스트 프론트엔드 JavaScript 기능 구현(`static/js/task_detail.js`, `static/css/pages.css`, `HANDOFF.md`) 및 이전 작업 변경 사항(`db.py`, `app.py`, `static/js/api.js`, `templates/task_detail.html`, `tests/*`)은 **아직 커밋되지 않은 상태(uncommitted changes in working tree)**입니다.
+- **현재 Git 작업 트리 상태:** M1 대용량 정수 ID 방어(`db.py`, `app.py`, `tests/test_checklist_api.py`, `HANDOFF.md`) 및 이전 작업 변경 사항은 **아직 커밋되지 않은 상태(uncommitted changes in working tree)**입니다.
 
 ### 3. Gemini API 연동 상태
 
@@ -85,7 +79,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `python -m unittest discover -s tests -v` 실행 결과는 `Ran 26 tests ... OK`입니다.
+- `python -m unittest discover -s tests -v` 실행 결과는 `Ran 28 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 

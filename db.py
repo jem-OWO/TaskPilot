@@ -86,7 +86,18 @@ def init_db(db_path: Optional[Union[str, Path]] = None) -> None:
 
 
 # 과제 CRUD
+SQLITE_MIN_INT = -(2**63)
+SQLITE_MAX_INT = 2**63 - 1
 ALLOWED_STATUSES = ("todo", "in_progress", "done")
+
+
+def is_valid_id(value) -> bool:
+    """SQLite 64비트 정수 범위 내의 유효한 양의 리소스 ID(1 ~ 9223372036854775807)인지 검사합니다."""
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 1 <= value <= SQLITE_MAX_INT
+    )
 DUE_DATE_FORMAT = "%Y-%m-%d %H:%M"
 UPDATABLE_FIELDS = (
     "title",
@@ -169,7 +180,9 @@ def get_tasks(db_path: Optional[Union[str, Path]] = None) -> list:
 
 
 def get_task(task_id, db_path: Optional[Union[str, Path]] = None) -> Optional[dict]:
-    """ID에 해당하는 과제 한 건을 dict로 반환합니다. 존재하지 않으면 None을 반환합니다."""
+    """ID에 해당하는 과제 한 건을 dict로 반환합니다. 존재하지 않거나 유효 범위 밖 ID면 None을 반환합니다."""
+    if not is_valid_id(task_id):
+        return None
     with get_db_context(db_path) as conn:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return dict(row) if row else None
@@ -205,6 +218,9 @@ def update_task(
     set_clause = ", ".join(f"{name} = ?" for name in fields)
     params = list(fields.values()) + [task_id]
 
+    if not is_valid_id(task_id):
+        return False
+
     with get_db_context(db_path) as conn:
         cur = conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", params)
         return cur.rowcount > 0
@@ -214,8 +230,10 @@ def delete_task(task_id, db_path: Optional[Union[str, Path]] = None) -> bool:
     """과제를 삭제합니다. 연결된 checklists는 ON DELETE CASCADE로 함께 삭제됩니다.
 
     Returns:
-        삭제 성공 시 True, 존재하지 않는 ID이면 False
+        삭제 성공 시 True, 존재하지 않거나 유효 범위 밖 ID이면 False
     """
+    if not is_valid_id(task_id):
+        return False
     with get_db_context(db_path) as conn:
         cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return cur.rowcount > 0
@@ -251,6 +269,8 @@ def _serialize_checklist(row: sqlite3.Row) -> dict:
 
 def get_checklists(task_id, db_path: Optional[Union[str, Path]] = None) -> list:
     """특정 과제의 체크리스트 항목 목록을 id 오름차순으로 반환합니다."""
+    if not is_valid_id(task_id):
+        return []
     with get_db_context(db_path) as conn:
         rows = conn.execute(
             "SELECT * FROM checklists WHERE task_id = ? ORDER BY id ASC",
@@ -262,7 +282,9 @@ def get_checklists(task_id, db_path: Optional[Union[str, Path]] = None) -> list:
 def get_checklist(
     checklist_id, db_path: Optional[Union[str, Path]] = None
 ) -> Optional[dict]:
-    """ID에 해당하는 체크리스트 항목 한 건을 반환합니다. 존재하지 않으면 None을 반환합니다."""
+    """ID에 해당하는 체크리스트 항목 한 건을 반환합니다. 존재하지 않거나 유효 범위 밖 ID면 None을 반환합니다."""
+    if not is_valid_id(checklist_id):
+        return None
     with get_db_context(db_path) as conn:
         row = conn.execute(
             "SELECT * FROM checklists WHERE id = ?",
@@ -280,9 +302,11 @@ def create_checklist(
 
     Raises:
         ValueError: content가 비어 있거나 문자열이 아닌 경우
-        LookupError: task_id에 해당하는 과제가 존재하지 않는 경우
+        LookupError: task_id에 해당하는 과제가 존재하지 않거나 유효 범위 밖 ID인 경우
     """
     content = _validate_checklist_content(content)
+    if not is_valid_id(task_id):
+        raise LookupError("과제를 찾을 수 없습니다.")
 
     with get_db_context(db_path) as conn:
         task_exists = conn.execute(
@@ -326,6 +350,9 @@ def update_checklist(
     set_clause = ", ".join(f"{name} = ?" for name in db_fields)
     params = list(db_fields.values()) + [checklist_id]
 
+    if not is_valid_id(checklist_id):
+        return None
+
     with get_db_context(db_path) as conn:
         cur = conn.execute(
             f"UPDATE checklists SET {set_clause} WHERE id = ?",
@@ -346,8 +373,10 @@ def delete_checklist(
     """체크리스트 항목을 삭제합니다.
 
     Returns:
-        삭제 성공 시 True, 존재하지 않는 ID이면 False
+        삭제 성공 시 True, 존재하지 않거나 유효 범위 밖 ID이면 False
     """
+    if not is_valid_id(checklist_id):
+        return False
     with get_db_context(db_path) as conn:
         cur = conn.execute("DELETE FROM checklists WHERE id = ?", (checklist_id,))
         return cur.rowcount > 0

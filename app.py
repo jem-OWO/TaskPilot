@@ -13,6 +13,7 @@ from db import (
     get_task,
     get_tasks,
     init_db,
+    is_valid_id,
     update_checklist,
     update_task,
 )
@@ -153,6 +154,8 @@ def api_get_tasks():
 
 @app.route("/api/tasks/<int:task_id>", methods=["GET"])
 def api_get_task(task_id):
+    if not is_valid_id(task_id):
+        return _error("과제를 찾을 수 없습니다.", 404)
     task = get_task(task_id)
     if task is None:
         return _error("과제를 찾을 수 없습니다.", 404)
@@ -177,6 +180,8 @@ def api_update_task(task_id):
         payload = _parse_task_payload()
         if not payload:
             raise ValueError("수정할 필드가 지정되지 않았습니다.")
+        if not is_valid_id(task_id):
+            return _error("과제를 찾을 수 없습니다.", 404)
         updated = update_task(task_id, **payload)
     except ValueError as e:
         return _error(str(e), 400)
@@ -187,14 +192,14 @@ def api_update_task(task_id):
 
 @app.route("/api/tasks/<int:task_id>", methods=["DELETE"])
 def api_delete_task(task_id):
-    if not delete_task(task_id):
+    if not is_valid_id(task_id) or not delete_task(task_id):
         return _error("과제를 찾을 수 없습니다.", 404)
     return jsonify({"message": "과제가 삭제되었습니다."}), 200
 
 
 @app.route("/api/tasks/<int:task_id>/checklists", methods=["GET"])
 def api_get_checklists(task_id):
-    if get_task(task_id) is None:
+    if not is_valid_id(task_id) or get_task(task_id) is None:
         return _error("과제를 찾을 수 없습니다.", 404)
     return jsonify(get_checklists(task_id)), 200
 
@@ -203,6 +208,8 @@ def api_get_checklists(task_id):
 def api_create_checklist(task_id):
     try:
         payload = _parse_checklist_create_payload()
+        if not is_valid_id(task_id):
+            return _error("과제를 찾을 수 없습니다.", 404)
         checklist_id = create_checklist(task_id, payload["content"])
     except ValueError as e:
         return _error(str(e), 400)
@@ -218,8 +225,11 @@ def api_update_checklist(task_id, checklist_id):
     except ValueError as e:
         return _error(str(e), 400)
 
-    if get_task(task_id) is None:
+    if not is_valid_id(task_id) or get_task(task_id) is None:
         return _error("과제를 찾을 수 없습니다.", 404)
+
+    if not is_valid_id(checklist_id):
+        return _error("체크리스트 항목을 찾을 수 없습니다.", 404)
 
     existing = get_checklist(checklist_id)
     if existing is None or existing["task_id"] != task_id:
@@ -236,8 +246,11 @@ def api_update_checklist(task_id, checklist_id):
 
 @app.route("/api/tasks/<int:task_id>/checklists/<int:checklist_id>", methods=["DELETE"])
 def api_delete_checklist(task_id, checklist_id):
-    if get_task(task_id) is None:
+    if not is_valid_id(task_id) or get_task(task_id) is None:
         return _error("과제를 찾을 수 없습니다.", 404)
+
+    if not is_valid_id(checklist_id):
+        return _error("체크리스트 항목을 찾을 수 없습니다.", 404)
 
     existing = get_checklist(checklist_id)
     if existing is None or existing["task_id"] != task_id:
