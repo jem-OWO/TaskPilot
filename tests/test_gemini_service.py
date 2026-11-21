@@ -64,7 +64,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
         with patch.dict(
             os.environ,
-            {"GEMINI_API_KEY": "test_secret_key_value", "GEMINI_MODEL": "gemini-3.8-flash"},
+            {"GEMINI_API_KEY": "test_secret_key_value", "GEMINI_MODEL": "gemini-3.5-flash-lite"},
         ), patch("services.gemini_service.get_gemini_client", return_value=mock_genai):
             res = self.client.post(
                 "/api/ai/analyze-notice",
@@ -79,7 +79,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertEqual(body["data"], SAMPLE_ANALYSIS)
 
         kwargs = mock_genai.interactions.create.call_args.kwargs
-        self.assertEqual(kwargs["model"], "gemini-3.8-flash")
+        self.assertEqual(kwargs["model"], "gemini-3.5-flash-lite")
         self.assertEqual(
             kwargs["response_format"],
             {
@@ -422,6 +422,231 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertEqual(retry_cfg.backoff.initial_interval, 500)
         self.assertEqual(retry_cfg.backoff.max_interval, 8000)
         self.assertEqual(retry_cfg.backoff.exponent, 2)
+
+    def test_14_diagnostic_logging_timeout_classifications_and_sanitization(self) -> None:
+        """ConnectTimeout/ReadTimeout/WriteTimeout/PoolTimeout/408/429/503/기타 오류 진단 로그 및 민감정보 비노출 검증."""
+        import logging
+        import httpx2
+        from google.genai._gaos.lib import compat_errors
+
+        secret_key = "AIzaSySecretDiagnosticTestKey9999"
+        secret_notice = "민감한 개인 학번 202612345 및 공지 원문 비밀 텍스트"
+        auth_header = "Bearer super_secret_token_value"
+
+        cases = [
+            (
+                "ConnectTimeout",
+                compat_errors._wrap_httpx_error(
+                    httpx2.ConnectTimeout(f"connect failed key={secret_key} {auth_header}")
+                ),
+                504,
+                "GeminiTimeoutError",
+                "APITimeoutError",
+                "ConnectTimeout",
+                "none",
+            ),
+            (
+                "ReadTimeout",
+                compat_errors._wrap_httpx_error(
+                    httpx2.ReadTimeout(f"read timed out notice={secret_notice}")
+                ),
+                504,
+                "GeminiTimeoutError",
+                "APITimeoutError",
+                "ReadTimeout",
+                "none",
+            ),
+            (
+                "WriteTimeout",
+                compat_errors._wrap_httpx_error(httpx2.WriteTimeout("write timed out")),
+                504,
+                "GeminiTimeoutError",
+                "APITimeoutError",
+                "WriteTimeout",
+                "none",
+            ),
+            (
+                "PoolTimeout",
+                compat_errors._wrap_httpx_error(httpx2.PoolTimeout("pool timed out")),
+                504,
+                "GeminiTimeoutError",
+                "APITimeoutError",
+                "PoolTimeout",
+                "none",
+            ),
+            (
+                "HTTP 408",
+                type("RequestTimeoutErr", (Exception,), {"status_code": 408})("408 Request Timeout"),
+                504,
+                "GeminiTimeoutError",
+                "RequestTimeoutErr",
+                "none",
+                "408",
+            ),
+            (
+                "HTTP 429",
+                type("RateLimitError", (Exception,), {"status_code": 429})(
+                    f"429 quota exceeded key={secret_key}"
+                ),
+                429,
+                "GeminiRateLimitError",
+                "RateLimitError",
+                "none",
+                "429",
+            ),
+            (
+                "HTTP 5xx",
+                type("ServiceUnavailableError", (Exception,), {"status_code": 503})(
+                    f"503 high demand {auth_header}"
+                ),
+                503,
+                "GeminiServiceUnavailableError",
+                "ServiceUnavailableError",
+                "none",
+                "503",
+            ),
+            (
+                "기타 API 오류",
+                type("PermissionDeniedError", (Exception,), {"status_code": 403})(
+                    f"403 denied {secret_key} {secret_notice}"
+                ),
+                502,
+                "GeminiAPIError",
+                "PermissionDeniedError",
+                "none",
+                "403",
+            ),
+        ]
+
+        for (
+            expected_cat,
+            exc,
+            expected_http,
+            expected_final_cls,
+            expected_orig_cls,
+            expected_cause_cls,
+            expected_status_str,
+        ) in cases:
+            with self.subTest(category=expected_cat):
+                mock_genai = MagicMock()
+                mock_genai.interactions.create.side_effect = exc
+
+                with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
+                    "services.gemini_service.get_gemini_client", return_value=mock_genai
+                ), self.assertLogs("services.gemini_service", level=logging.INFO) as captured:
+                    res = self.client.post(
+                        "/api/ai/analyze-notice", json={"raw_notice": secret_notice}
+                    )
+
+                self.assertEqual(res.status_code, expected_http)
+                self.assertFalse(res.get_json()["success"])
+                log_output = "\n".join(captured.output)
+
+                self.assertIn(f"error_category={expected_cat}", log_output)
+                self.assertIn(f"final_exception={expected_final_cls}", log_output)
+                self.assertIn(f"original_exception={expected_orig_cls}", log_output)
+                self.assertIn(f"cause_exception={expected_cause_cls}", log_output)
+                self.assertIn(f"http_status={expected_status_str}", log_output)
+                self.assertIn("started_at=", log_output)
+                self.assertIn("ended_at=", log_output)
+                self.assertIn("duration_ms=", log_output)
+                self.assertIn("max_attempts=2", log_output)
+
+                # API 키, Authorization 토큰, 공지 원문이 로그에 절대 남지 않아야 함
+                self.assertNotIn(secret_key, log_output)
+                self.assertNotIn(secret_notice, log_output)
+                self.assertNotIn("202612345", log_output)
+                self.assertNotIn(auth_header, log_output)
+                self.assertNotIn("super_secret_token_value", log_output)
+
+    def test_15_diagnostic_logging_success_duration_and_log_failure_resilience(self) -> None:
+        """정상 응답 시 소요 시간 기록 및 로거 실패 시에도 API 응답이 정상 반환되는지 검증."""
+        import logging
+
+        secret_key = "AIzaSySuccessSecretKey987654321"
+        secret_notice = "2026년 컴퓨터알고리즘 비밀 공지 원문"
+        mock_genai = MagicMock()
+        mock_genai.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_genai
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as captured:
+            res = self.client.post(
+                "/api/ai/analyze-notice", json={"raw_notice": secret_notice}
+            )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.get_json()["success"])
+        log_output = "\n".join(captured.output)
+        self.assertIn("status=success", log_output)
+        self.assertIn("started_at=", log_output)
+        self.assertIn("ended_at=", log_output)
+        self.assertIn("duration_ms=", log_output)
+        self.assertIn("max_attempts=2", log_output)
+        self.assertNotIn(secret_key, log_output)
+        self.assertNotIn(secret_notice, log_output)
+        self.assertNotIn(SAMPLE_ANALYSIS["title"], log_output)
+
+        # 로깅 자체가 예외를 던져도 API 요청 결과에 영향을 주지 않아야 함
+        with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_genai
+        ), patch("services.gemini_service.logger.log", side_effect=RuntimeError("broken logger")):
+            res_broken_log = self.client.post(
+                "/api/ai/analyze-notice", json={"raw_notice": secret_notice}
+            )
+        self.assertEqual(res_broken_log.status_code, 200)
+        self.assertEqual(res_broken_log.get_json()["data"], SAMPLE_ANALYSIS)
+
+        # 예외 경로에서도 원본 예외 체인(__cause__)이 보존되고 로깅 실패가 응답 변환을 막지 않아야 함
+        mock_genai.interactions.create.side_effect = RuntimeError("raw upstream detail")
+        with self.assertRaises(gemini_service.GeminiAPIError) as cm:
+            with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
+                "services.gemini_service.get_gemini_client", return_value=mock_genai
+            ), patch("services.gemini_service.logger.log", side_effect=RuntimeError("broken logger")):
+                gemini_service.analyze_notice(secret_notice)
+        self.assertIsNotNone(cm.exception.__cause__)
+        self.assertEqual(cm.exception.__cause__.__class__.__name__, "RuntimeError")
+
+        # 스키마/JSON 검증 실패(GeminiResponseError)는 외부 HTTP 5xx로 오분류되지 않아야 함
+        mock_genai.interactions.create.side_effect = None
+        mock_genai.interactions.create.return_value = SimpleNamespace(output_text="not-json", steps=[])
+        with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_genai
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as resp_err_logs:
+            with self.assertRaises(gemini_service.GeminiResponseError):
+                gemini_service.analyze_notice(secret_notice)
+        resp_log_out = "\n".join(resp_err_logs.output)
+        self.assertIn("final_exception=GeminiResponseError", resp_log_out)
+        self.assertIn("http_status=none", resp_log_out)
+        self.assertIn("error_category=기타 API 오류", resp_log_out)
+
+    def test_16_default_model_and_env_precedence(self) -> None:
+        """기본 모델 상수(gemini-3.5-flash-lite) 및 환경변수 우선순위/폴백 검증."""
+        self.assertEqual(gemini_service.DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite")
+
+        # 1) GEMINI_MODEL 미설정 또는 공백이면 DEFAULT_GEMINI_MODEL 폴백
+        clean_env = {"GEMINI_API_KEY": "test_key"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            key, model = gemini_service.get_gemini_config()
+            self.assertEqual(key, "test_key")
+            self.assertEqual(model, "gemini-3.5-flash-lite")
+
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "test_key", "GEMINI_MODEL": "   "},
+            clear=True,
+        ):
+            _, blank_fallback_model = gemini_service.get_gemini_config()
+            self.assertEqual(blank_fallback_model, "gemini-3.5-flash-lite")
+
+        # 2) OS/환경변수가 설정된 경우 기본 상수보다 우선 적용되고 override=False로 유지됨
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "test_key", "GEMINI_MODEL": "  gemini-3.8-flash  "},
+            clear=True,
+        ):
+            _, override_model = gemini_service.get_gemini_config()
+            self.assertEqual(override_model, "gemini-3.8-flash")
 
 
 class TaskCrudRegressionTest(IsolatedDbTestCase):

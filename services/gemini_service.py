@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import os
 import re
+import time
 from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,10 +19,12 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+logger = logging.getLogger(__name__)
+
 # 프로젝트 루트의 .env 로드 (이미 설정된 환경변수는 덮어쓰지 않음)
 load_dotenv(override=False)
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 MAX_NOTICE_LENGTH = 20000
 GEMINI_TIMEOUT_SECONDS = 30
 GEMINI_MAX_ATTEMPTS = 2
@@ -388,10 +392,30 @@ def parse_and_validate_result(response_text: str) -> dict[str, Any]:
     }
 
 
+def _iter_exception_chain(exc: BaseException, max_depth: int = 10) -> list[BaseException]:
+    """예외와 __cause__/__context__ 연쇄를 순환 없이 최대 깊이까지 수집합니다."""
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    queue: list[BaseException] = [exc]
+
+    while queue and len(chain) < max_depth:
+        current = queue.pop(0)
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        chain.append(current)
+        for next_attr in ("__cause__", "__context__"):
+            nxt = getattr(current, next_attr, None)
+            if isinstance(nxt, BaseException) and id(nxt) not in seen:
+                queue.append(nxt)
+    return chain
+
+
 def _extract_http_status(exc: BaseException) -> Optional[int]:
-    """예외 객체(또는 연결된 응답/원인 예외)에서 정수형 HTTP 상태 코드를 추출합니다."""
-    for target in (exc, getattr(exc, "__cause__", None), getattr(exc, "__context__", None)):
-        if target is None:
+    """예외 객체(또는 연결된 응답/원인 예외)에서 외부 API의 정수형 HTTP 상태 코드를 추출합니다."""
+    for target in _iter_exception_chain(exc):
+        if isinstance(target, GeminiServiceError):
             continue
         for attr in ("status_code", "code"):
             val = getattr(target, attr, None)
@@ -425,9 +449,7 @@ def _is_service_unavailable_exception(exc: BaseException) -> bool:
     """예외가 Gemini 서버 과부하 또는 일시적 서비스 불가(HTTP 503)인지 판별합니다."""
     if _extract_http_status(exc) == 503:
         return True
-    for target in (exc, getattr(exc, "__cause__", None), getattr(exc, "__context__", None)):
-        if target is None:
-            continue
+    for target in _iter_exception_chain(exc):
         cls_name = target.__class__.__name__.lower()
         if "serviceunavailable" in cls_name:
             return True
@@ -455,15 +477,63 @@ def _is_timeout_exception(exc: BaseException) -> bool:
         return True
     if _extract_http_status(exc) in (408, 504):
         return True
-    for target in (exc, getattr(exc, "__cause__", None), getattr(exc, "__context__", None)):
-        if target is None:
-            continue
+    for target in _iter_exception_chain(exc):
         if isinstance(target, TimeoutError):
             return True
         cls_name = target.__class__.__name__.lower()
         if "timeout" in cls_name:
             return True
     return False
+
+
+def classify_gemini_error(exc: BaseException, http_status: Optional[int] = None) -> str:
+    """예외 연쇄와 HTTP 상태 코드를 바탕으로 안전한 진단용 오류 분류명을 반환합니다."""
+    chain = _iter_exception_chain(exc)
+    timeout_categories = (
+        ("connecttimeout", "ConnectTimeout"),
+        ("readtimeout", "ReadTimeout"),
+        ("writetimeout", "WriteTimeout"),
+        ("pooltimeout", "PoolTimeout"),
+    )
+    for target in chain:
+        cls_lower = target.__class__.__name__.lower()
+        for token, label in timeout_categories:
+            if token in cls_lower:
+                return label
+
+    resolved_status = http_status if http_status is not None else _extract_http_status(exc)
+    if resolved_status == 408:
+        return "HTTP 408"
+    if resolved_status == 429 or _is_rate_limit_exception(exc):
+        return "HTTP 429"
+    if (resolved_status is not None and 500 <= resolved_status < 600) or _is_service_unavailable_exception(exc):
+        return "HTTP 5xx"
+    if _is_timeout_exception(exc):
+        return "Timeout"
+    return "기타 API 오류"
+
+
+def _resolve_retry_policy_summary(active_client: Any) -> tuple[int, str]:
+    """SDK 설정에서 확인 가능한 최대 시도 횟수와 재시도 관측 가능 여부를 반환합니다."""
+    try:
+        interactions_obj = getattr(active_client, "interactions", None)
+        sdk_cfg = getattr(interactions_obj, "sdk_configuration", None)
+        retry_cfg = getattr(sdk_cfg, "retry_config", None)
+        max_retries = getattr(retry_cfg, "max_retries", None)
+        if isinstance(max_retries, int) and not isinstance(max_retries, bool) and max_retries >= 0:
+            return max_retries + 1, "sdk_internal_unavailable"
+    except Exception:
+        pass
+    return GEMINI_MAX_ATTEMPTS, "sdk_internal_unavailable"
+
+
+def _safe_log_gemini_diagnostic(level: int, **fields: Any) -> None:
+    """민감 정보 없이 진단 메타데이터만 기록하며, 로깅 실패가 요청에 영향을 주지 않도록 방어합니다."""
+    try:
+        parts = [f"{key}={fields[key]}" for key in fields]
+        logger.log(level, "gemini_api_call %s", " ".join(parts))
+    except Exception:
+        pass
 
 
 def analyze_notice(
@@ -494,8 +564,14 @@ def analyze_notice(
     validated_notice = validate_notice_input(raw_notice)
     api_key, model = get_gemini_config()
 
+    started_at = get_seoul_now().isoformat(timespec="milliseconds")
+    start_mono = time.monotonic()
+    max_attempts = GEMINI_MAX_ATTEMPTS
+    retry_observed = "sdk_internal_unavailable"
+
     try:
         active_client = client if client is not None else get_gemini_client(api_key)
+        max_attempts, retry_observed = _resolve_retry_policy_summary(active_client)
         interaction = active_client.interactions.create(
             model=model,
             input=build_analysis_input(validated_notice),
@@ -503,24 +579,81 @@ def analyze_notice(
             response_format=build_response_format(),
             timeout=GEMINI_TIMEOUT_SECONDS,
         )
-    except GeminiServiceError:
+        response_text = _extract_interaction_text(interaction)
+        parsed = parse_and_validate_result(response_text)
+    except GeminiServiceError as exc:
+        ended_at = get_seoul_now().isoformat(timespec="milliseconds")
+        duration_ms = round((time.monotonic() - start_mono) * 1000, 1)
+        http_status = _extract_http_status(exc)
+        cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
+        _safe_log_gemini_diagnostic(
+            logging.WARNING,
+            status="error",
+            model=model,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_ms=duration_ms,
+            max_attempts=max_attempts,
+            retry_observed=retry_observed,
+            error_category=classify_gemini_error(exc, http_status),
+            final_exception=exc.__class__.__name__,
+            original_exception=exc.__class__.__name__,
+            cause_exception=cause.__class__.__name__ if cause is not None else "none",
+            http_status=http_status if http_status is not None else "none",
+        )
         raise
     except Exception as exc:
-        if _is_rate_limit_exception(exc):
-            raise GeminiRateLimitError(
-                "AI 분석 서비스 사용량 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
-            ) from None
-        if _is_service_unavailable_exception(exc):
-            raise GeminiServiceUnavailableError(
-                "AI 서버가 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요."
-            ) from None
-        if _is_timeout_exception(exc):
-            raise GeminiTimeoutError(
-                "AI 분석 요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."
-            ) from None
-        raise GeminiAPIError(
-            "AI 공지 분석 서비스 호출 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
-        ) from None
+        ended_at = get_seoul_now().isoformat(timespec="milliseconds")
+        duration_ms = round((time.monotonic() - start_mono) * 1000, 1)
+        http_status = _extract_http_status(exc)
+        cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
+        error_category = classify_gemini_error(exc, http_status)
 
-    response_text = _extract_interaction_text(interaction)
-    return parse_and_validate_result(response_text)
+        final_exc: GeminiServiceError
+        if _is_rate_limit_exception(exc):
+            final_exc = GeminiRateLimitError(
+                "AI 분석 서비스 사용량 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+            )
+        elif _is_service_unavailable_exception(exc):
+            final_exc = GeminiServiceUnavailableError(
+                "AI 서버가 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요."
+            )
+        elif _is_timeout_exception(exc):
+            final_exc = GeminiTimeoutError(
+                "AI 분석 요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."
+            )
+        else:
+            final_exc = GeminiAPIError(
+                "AI 공지 분석 서비스 호출 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
+            )
+
+        _safe_log_gemini_diagnostic(
+            logging.WARNING,
+            status="error",
+            model=model,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_ms=duration_ms,
+            max_attempts=max_attempts,
+            retry_observed=retry_observed,
+            error_category=error_category,
+            final_exception=final_exc.__class__.__name__,
+            original_exception=exc.__class__.__name__,
+            cause_exception=cause.__class__.__name__ if cause is not None else "none",
+            http_status=http_status if http_status is not None else "none",
+        )
+        raise final_exc from exc
+
+    ended_at = get_seoul_now().isoformat(timespec="milliseconds")
+    duration_ms = round((time.monotonic() - start_mono) * 1000, 1)
+    _safe_log_gemini_diagnostic(
+        logging.INFO,
+        status="success",
+        model=model,
+        started_at=started_at,
+        ended_at=ended_at,
+        duration_ms=duration_ms,
+        max_attempts=max_attempts,
+        retry_observed=retry_observed,
+    )
+    return parsed
