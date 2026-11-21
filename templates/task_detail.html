@@ -1,5 +1,8 @@
 {% extends "base.html" %}
-{% set active_tab = 'dashboard' %}
+{% set origin = request.args.get('from') %}
+{% set back_url = url_for('tasks') if origin == 'tasks' else url_for('index') %}
+{% set back_label = '전체 과제로 돌아가기' if origin == 'tasks' else '대시보드로 돌아가기' %}
+{% set active_tab = 'tasks' if origin == 'tasks' else 'dashboard' %}
 
 {% block title %}과제 상세{% endblock %}
 
@@ -11,7 +14,7 @@
             <h1 class="page-title">과제 상세 정보</h1>
             <p class="page-subtitle">등록된 과제 요구사항과 마감 일시를 확인하세요.</p>
         </div>
-        <a class="icon-btn" href="{{ url_for('index') }}" aria-label="대시보드로 돌아가기">
+        <a class="icon-btn" id="detail-back-top" data-back-link href="{{ back_url }}" aria-label="{{ back_label }}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
         </a>
     </header>
@@ -112,7 +115,7 @@
         </section>
 
         <div class="form-actions detail-actions">
-            <a class="btn btn-outline" href="{{ url_for('index') }}">대시보드로 돌아가기</a>
+            <a class="btn btn-outline" id="detail-back-bottom" data-back-link href="{{ back_url }}">{{ back_label }}</a>
             <button class="btn btn-primary" id="edit-open-btn" type="button">과제 수정</button>
             <button class="btn btn-danger" id="delete-open-btn" type="button">과제 삭제</button>
         </div>

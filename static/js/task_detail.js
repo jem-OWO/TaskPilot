@@ -1,18 +1,50 @@
 /* 과제 상세 화면: GET /api/tasks/<id> 조회 및 PUT /api/tasks/<id> 수정 (모든 사용자 데이터는 textContent로만 삽입) */
-(function () {
+(function (root) {
   'use strict';
 
-  var utils = window.TaskPilot.utils;
-  var api = window.TaskPilot.api;
+  var RETURN_TARGETS = {
+    dashboard: { url: '/', label: '대시보드로 돌아가기', tab: 'dashboard' },
+    tasks: { url: '/tasks', label: '전체 과제로 돌아가기', tab: 'tasks' }
+  };
 
-  var page = document.getElementById('task-detail-page');
-  var stateBox = document.getElementById('detail-state');
-  var contentBox = document.getElementById('detail-content');
-  var noticeBox = document.getElementById('detail-notice');
-  var editForm = document.getElementById('detail-edit-form');
-  if (!page || !stateBox || !contentBox) return;
+  /**
+   * URL 쿼리(?from=...)에서 허용된 복귀 경로('dashboard' | 'tasks')만 안전하게 해석합니다.
+   * 누락되었거나 알 수 없는 값·외부 URL 형태는 모두 기본 대시보드('/')로 폴백합니다.
+   */
+  function resolveReturnTarget(searchString) {
+    var raw = '';
+    try {
+      var query = typeof searchString === 'string'
+        ? searchString
+        : (typeof window !== 'undefined' && window.location ? window.location.search : '');
+      raw = new URLSearchParams(query).get('from') || '';
+    } catch (e) {
+      raw = '';
+    }
+
+    var key = Object.prototype.hasOwnProperty.call(RETURN_TARGETS, raw)
+      ? raw
+      : 'dashboard';
+    return RETURN_TARGETS[key];
+  }
+
+  root.TaskPilot = root.TaskPilot || {};
+  root.TaskPilot.taskDetail = {
+    resolveReturnTarget: resolveReturnTarget
+  };
+
+  var utils = root.TaskPilot.utils;
+  var api = root.TaskPilot.api;
+
+  var page = typeof document !== 'undefined' ? document.getElementById('task-detail-page') : null;
+  var stateBox = typeof document !== 'undefined' ? document.getElementById('detail-state') : null;
+  var contentBox = typeof document !== 'undefined' ? document.getElementById('detail-content') : null;
+  var noticeBox = typeof document !== 'undefined' ? document.getElementById('detail-notice') : null;
+  var editForm = typeof document !== 'undefined' ? document.getElementById('detail-edit-form') : null;
+  if (!page || !stateBox || !contentBox || !utils || !api) return;
 
   var taskId = page.getAttribute('data-task-id');
+  var returnTarget = resolveReturnTarget();
   var currentTask = null;
   var isSaving = false;
   var isUpdatingStatus = false;
@@ -103,17 +135,29 @@
     stateBox.appendChild(box);
   }
 
+  function syncReturnLinks() {
+    page.querySelectorAll('[data-back-link]').forEach(function (link) {
+      link.setAttribute('href', returnTarget.url);
+      if (link.classList.contains('icon-btn')) {
+        link.setAttribute('aria-label', returnTarget.label);
+      } else {
+        link.textContent = returnTarget.label;
+      }
+    });
+  }
+
   function showNotFound(message) {
     contentBox.hidden = true;
     if (editForm) editForm.hidden = true;
     hideNotice();
+    syncReturnLinks();
     clear(stateBox);
     var box = make('div', 'state-box state-empty');
     box.setAttribute('role', 'alert');
     box.appendChild(make('p', 'state-title', '과제를 찾을 수 없어요'));
     box.appendChild(make('p', 'state-desc', message || '존재하지 않거나 삭제된 과제입니다.'));
-    var backLink = make('a', 'btn btn-primary', '대시보드로 돌아가기');
-    backLink.href = '/';
+    var backLink = make('a', 'btn btn-primary', returnTarget.label);
+    backLink.href = returnTarget.url;
     box.appendChild(backLink);
     stateBox.appendChild(box);
   }
@@ -122,6 +166,7 @@
     contentBox.hidden = true;
     if (editForm) editForm.hidden = true;
     hideNotice();
+    syncReturnLinks();
     clear(stateBox);
     var box = make('div', 'state-box state-error');
     box.setAttribute('role', 'alert');
@@ -134,8 +179,8 @@
     retry.addEventListener('click', load);
     actions.appendChild(retry);
 
-    var backLink = make('a', 'btn btn-outline', '대시보드로 돌아가기');
-    backLink.href = '/';
+    var backLink = make('a', 'btn btn-outline', returnTarget.label);
+    backLink.href = returnTarget.url;
     actions.appendChild(backLink);
 
     box.appendChild(actions);
@@ -145,6 +190,7 @@
   function renderTask(task) {
     currentTask = task;
     clear(stateBox);
+    syncReturnLinks();
 
     var meta = utils.statusMeta(task.status);
     var courseEl = el('detail-course');
@@ -384,7 +430,7 @@
     setDeleting(true);
     try {
       await api.deleteTask(taskId);
-      window.location.assign('/');
+      window.location.assign(returnTarget.url);
     } catch (e) {
       showDeleteModalError(
         e && e.message ? e.message : '과제를 삭제하지 못했습니다.'
@@ -923,5 +969,6 @@
     });
   }
 
+  syncReturnLinks();
   load();
-})();
+})(typeof window !== 'undefined' ? window : globalThis);
