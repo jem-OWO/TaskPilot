@@ -648,6 +648,469 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
             _, override_model = gemini_service.get_gemini_config()
             self.assertEqual(override_model, "gemini-3.8-flash")
 
+    def test_17_prompt_multi_task_detection_and_requirement_rules(self) -> None:
+        """복수 과제 감지·비혼합·경고·단일 과제 비오탐·제출 제한 규칙 및 스키마 유지 검증."""
+        instruction = gemini_service.build_system_instruction()
+
+        # 1) 복수 과제 감지 및 혼합 금지 지침
+        self.assertIn("서로 다른 과제가 2개 이상", instruction)
+        self.assertIn("섞지 말고", instruction)
+        self.assertIn("대표 과제 1개만 추출", instruction)
+
+        # 2) 추가 과제 존재 시 uncertain_fields 경고 및 빈 배열 금지 지침
+        self.assertIn("uncertain_fields", instruction)
+        self.assertIn("나머지 과제가 존재한다는 경고", instruction)
+        self.assertIn("빈 배열로 두지 않습니다", instruction)
+
+        # 3) 단일 과제 공지에 불필요한 경고 추가 금지 지침
+        self.assertIn("과제가 1개뿐인 공지에는 복수 과제 관련 경고를 추가하지 않습니다", instruction)
+
+        # 4) 제출 제한 및 추가 접수 제한 조건 포함 + 없는 조건 생성 금지
+        self.assertIn("제출 기한 관련 제한", instruction)
+        self.assertIn("추가 접수 제한/불가 조건", instruction)
+        self.assertIn("제출 장소·플랫폼 및 방식", instruction)
+        self.assertIn("공지에 없는 조건은 만들어내지 않습니다", instruction)
+
+        # 5) 기존 JSON Schema와 6개 필수 필드 유지 확인
+        expected_required = (
+            "title",
+            "course_name",
+            "due_date",
+            "due_time",
+            "requirements",
+            "uncertain_fields",
+        )
+        self.assertEqual(gemini_service.REQUIRED_RESULT_KEYS, expected_required)
+        self.assertEqual(
+            list(gemini_service.NOTICE_ANALYSIS_SCHEMA["required"]),
+            list(expected_required),
+        )
+        self.assertFalse(gemini_service.NOTICE_ANALYSIS_SCHEMA["additionalProperties"])
+
+    def test_18_fallback_disabled_default_and_same_model_guard(self) -> None:
+        """Fallback 기본 비활성화, Primary 성공 시 미실행, 동일 모델 중복 차단, client attempts=1 검증."""
+        import logging
+
+        # 1) 기본 비활성화 상태에서 503 발생 시 1회만 호출
+        mock_genai = MagicMock()
+        err_503 = type("ServiceUnavailableError", (Exception,), {"status_code": 503})(
+            "503 unavailable"
+        )
+        mock_genai.interactions.create.side_effect = err_503
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "test_key",
+                "GEMINI_MODEL": "gemini-3.5-flash-lite",
+                "GEMINI_FALLBACK_MODEL": "gemini-3.1-flash-lite",
+            },
+            clear=True,
+        ), patch("services.gemini_service.get_gemini_client", return_value=mock_genai):
+            res = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
+        self.assertEqual(res.status_code, 503)
+        self.assertEqual(mock_genai.interactions.create.call_count, 1)
+
+        # 2) Fallback 활성화 상태에서 Primary 성공 시 Fallback 미실행 (1회만 호출)
+        mock_ok = MagicMock()
+        mock_ok.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "test_key",
+                "GEMINI_MODEL": "gemini-3.5-flash-lite",
+                "GEMINI_FALLBACK_ENABLED": "true",
+                "GEMINI_FALLBACK_MODEL": "gemini-3.1-flash-lite",
+            },
+            clear=True,
+        ), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_ok
+        ) as mock_get_client, self.assertLogs("services.gemini_service", level=logging.INFO) as logs:
+            out = gemini_service.analyze_notice("과제 공지")
+        self.assertEqual(out, SAMPLE_ANALYSIS)
+        self.assertEqual(mock_ok.interactions.create.call_count, 1)
+        self.assertEqual(mock_ok.interactions.create.call_args.kwargs["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(mock_get_client.call_args.kwargs["max_attempts"], 1)
+        log_str = "\n".join(logs.output)
+        self.assertIn("attempt_index=1", log_str)
+        self.assertIn("is_fallback=False", log_str)
+        self.assertIn("fallback_from=none", log_str)
+
+        # 3) Primary == Fallback 동일 모델 설정 시 중복 호출 방지 (1회만 호출)
+        mock_same = MagicMock()
+        mock_same.interactions.create.side_effect = err_503
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "test_key",
+                "GEMINI_MODEL": "gemini-3.5-flash-lite",
+                "GEMINI_FALLBACK_ENABLED": "true",
+                "GEMINI_FALLBACK_MODEL": "gemini-3.5-flash-lite",
+            },
+            clear=True,
+        ), patch("services.gemini_service.get_gemini_client", return_value=mock_same) as mock_get_same:
+            with self.assertRaises(gemini_service.GeminiServiceUnavailableError):
+                gemini_service.analyze_notice("과제 공지")
+        self.assertEqual(mock_same.interactions.create.call_count, 1)
+        self.assertEqual(mock_get_same.call_args.kwargs["max_attempts"], 2)
+
+    def test_19_fallback_allowed_and_blocked_errors(self) -> None:
+        """허용 오류 시 Fallback 성공 및 400/401/403/404/429/ReadTimeout/JSON오류 차단 검증."""
+        import logging
+        import httpx2
+        from google.genai._gaos.lib import compat_errors
+
+        enabled_env = {
+            "GEMINI_API_KEY": "test_key",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_ENABLED": "true",
+            "GEMINI_FALLBACK_MODEL": "gemini-3.1-flash-lite",
+        }
+
+        # 1) 허용 오류: 일시 연결 오류, ConnectTimeout, HTTP 500/502/503/504
+        allowed_errors = [
+            ("ConnectError", compat_errors._wrap_httpx_error(httpx2.ConnectError("connect error"))),
+            ("ConnectTimeout", compat_errors._wrap_httpx_error(httpx2.ConnectTimeout("connect timeout"))),
+            ("HTTP 500", type("InternalErr", (Exception,), {"status_code": 500})("500 internal")),
+            ("HTTP 502", type("BadGatewayErr", (Exception,), {"status_code": 502})("502 bad gateway")),
+            ("HTTP 503", type("ServiceUnavailableErr", (Exception,), {"status_code": 503})("503 overloaded")),
+            ("HTTP 504", type("GatewayTimeoutErr", (Exception,), {"status_code": 504})("504 gateway timeout")),
+        ]
+        for label, primary_exc in allowed_errors:
+            with self.subTest(allowed=label):
+                mock_genai = MagicMock()
+                mock_genai.interactions.create.side_effect = [
+                    primary_exc,
+                    _make_interaction(SAMPLE_ANALYSIS),
+                ]
+                with patch.dict(os.environ, enabled_env, clear=True), patch(
+                    "services.gemini_service.get_gemini_client", return_value=mock_genai
+                ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs:
+                    res = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "과제 공지"})
+
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.get_json()["data"], SAMPLE_ANALYSIS)
+                self.assertEqual(mock_genai.interactions.create.call_count, 2)
+                called_models = [c.kwargs["model"] for c in mock_genai.interactions.create.call_args_list]
+                self.assertEqual(called_models, ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+
+                log_str = "\n".join(logs.output)
+                self.assertIn("attempt_index=1", log_str)
+                self.assertIn("fallback_triggered=True", log_str)
+                self.assertIn("attempt_index=2", log_str)
+                self.assertIn("is_fallback=True", log_str)
+                self.assertIn("fallback_from=gemini-3.5-flash-lite", log_str)
+                self.assertIn("status=success", log_str)
+
+        # 2) 차단 오류: 400 / 401 / 403 / 404 / 429 / ReadTimeout / JSON 파싱·Schema 실패
+        blocked_errors = [
+            ("400", type("BadReqErr", (Exception,), {"status_code": 400})("400 bad request"), 502),
+            ("401", type("UnauthErr", (Exception,), {"status_code": 401})("401 unauthorized"), 502),
+            ("403", type("ForbiddenErr", (Exception,), {"status_code": 403})("403 forbidden"), 502),
+            ("404", type("NotFoundErr", (Exception,), {"status_code": 404})("404 not found"), 502),
+            ("429", type("RateLimitErr", (Exception,), {"status_code": 429})("429 RESOURCE_EXHAUSTED"), 429),
+            ("ReadTimeout", compat_errors._wrap_httpx_error(httpx2.ReadTimeout("read timed out")), 504),
+        ]
+        for label, exc, expected_http in blocked_errors:
+            with self.subTest(blocked=label):
+                mock_genai = MagicMock()
+                mock_genai.interactions.create.side_effect = exc
+                with patch.dict(os.environ, enabled_env, clear=True), patch(
+                    "services.gemini_service.get_gemini_client", return_value=mock_genai
+                ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs:
+                    res = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "과제 공지"})
+
+                self.assertEqual(res.status_code, expected_http)
+                self.assertFalse(res.get_json()["success"])
+                self.assertEqual(mock_genai.interactions.create.call_count, 1)
+                self.assertIn("fallback_triggered=False", "\n".join(logs.output))
+
+        # JSON 파싱/Schema 실패(GeminiResponseError) 역시 기본 차단 (1회만 호출)
+        mock_bad_json = MagicMock()
+        mock_bad_json.interactions.create.return_value = SimpleNamespace(output_text="{bad json", steps=[])
+        with patch.dict(os.environ, enabled_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_bad_json
+        ):
+            res_json_err = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "과제 공지"})
+        self.assertEqual(res_json_err.status_code, 502)
+        self.assertEqual(mock_bad_json.interactions.create.call_count, 1)
+
+    def test_20_fallback_failure_max_two_calls_budget_and_redaction(self) -> None:
+        """Fallback 실패 시 재귀 금지(최대 2회), 시간 예산 초과 차단, 민감정보 비노출 검증."""
+        import logging
+        import httpx2
+        from google.genai._gaos.lib import compat_errors
+
+        secret_key = "AIzaSyFallbackSecretKey12345678"
+        secret_notice = "비밀 학번 202699999 포함 공지"
+        auth_header = "Bearer secret_fallback_token"
+        enabled_env = {
+            "GEMINI_API_KEY": secret_key,
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_ENABLED": "true",
+            "GEMINI_FALLBACK_MODEL": "gemini-3.1-flash-lite",
+        }
+
+        # 1) Primary 503 -> Fallback ReadTimeout 실패 시 최대 2회만 호출하고 안전 오류 및 마스킹 유지
+        primary_503 = type("ServiceUnavailableErr", (Exception,), {"status_code": 503})(
+            f"503 primary fail key={secret_key} {auth_header}"
+        )
+        fallback_timeout = compat_errors._wrap_httpx_error(
+            httpx2.ReadTimeout(f"fallback timeout notice={secret_notice}")
+        )
+        mock_both_fail = MagicMock()
+        mock_both_fail.interactions.create.side_effect = [
+            primary_503,
+            fallback_timeout,
+            _make_interaction(SAMPLE_ANALYSIS),  # 절대 도달하면 안 됨
+        ]
+        with patch.dict(os.environ, enabled_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_both_fail
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs:
+            res = self.client.post("/api/ai/analyze-notice", json={"raw_notice": secret_notice})
+
+        self.assertEqual(res.status_code, 504)
+        self.assertEqual(mock_both_fail.interactions.create.call_count, 2)
+        log_str = "\n".join(logs.output)
+        self.assertIn("attempt_index=1", log_str)
+        self.assertIn("attempt_index=2", log_str)
+        self.assertIn("is_fallback=True", log_str)
+        self.assertIn("fallback_triggered=False", log_str)
+        self.assertNotIn(secret_key, log_str)
+        self.assertNotIn(secret_notice, log_str)
+        self.assertNotIn(auth_header, log_str)
+        self.assertNotIn(secret_key, json.dumps(res.get_json()))
+
+        # 2) 시간 예산 소진 시 Fallback 호출 생략 (budget_exhausted)
+        mock_budget = MagicMock()
+        mock_budget.interactions.create.side_effect = primary_503
+        # monotonic 호출 순서: request_start(0.0), attempt_start(0.0), elapsed_before(0.0),
+        # attempt_end(43.0), remaining_after(43.0 -> 45 - 43 = 2.0s < 3.0s)
+        with patch.dict(os.environ, enabled_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_budget
+        ), patch(
+            "services.gemini_service.time.monotonic",
+            side_effect=[0.0, 0.0, 0.0, 43.0, 43.0],
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as budget_logs:
+            with self.assertRaises(gemini_service.GeminiServiceUnavailableError):
+                gemini_service.analyze_notice("과제 공지")
+        self.assertEqual(mock_budget.interactions.create.call_count, 1)
+        self.assertIn("fallback_decision=budget_exhausted", "\n".join(budget_logs.output))
+
+    def test_21_connection_and_rate_limit_classification_refinements(self) -> None:
+        """APIConnectionError 원인별 분류 및 HTTP 429/RESOURCE_EXHAUSTED 정밀 분류 검증."""
+        import logging
+        import httpx2
+        from google.genai._gaos.lib import compat_errors
+
+        enabled_env = {
+            "GEMINI_API_KEY": "test_key",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_ENABLED": "true",
+            "GEMINI_FALLBACK_MODEL": "gemini-3.1-flash-lite",
+        }
+
+        # 1) ReadError / WriteError / 원인 불명 APIConnectionError 는 차단, ConnectError 는 허용
+        blocked_conn_cases = [
+            (
+                "APIConnectionError(ReadError)",
+                compat_errors._wrap_httpx_error(httpx2.ReadError("read failed mid-body")),
+            ),
+            (
+                "APIConnectionError(WriteError)",
+                compat_errors._wrap_httpx_error(httpx2.WriteError("write failed")),
+            ),
+            (
+                "APIConnectionError(no_cause)",
+                compat_errors.APIConnectionError(message="Connection error.", request=None),
+            ),
+        ]
+        for label, exc in blocked_conn_cases:
+            with self.subTest(blocked_connection=label):
+                mock_genai = MagicMock()
+                mock_genai.interactions.create.side_effect = exc
+                with patch.dict(os.environ, enabled_env, clear=True), patch(
+                    "services.gemini_service.get_gemini_client", return_value=mock_genai
+                ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs:
+                    res = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
+                self.assertEqual(res.status_code, 502)
+                self.assertEqual(mock_genai.interactions.create.call_count, 1)
+                self.assertIn("fallback_decision=non_fallback_error", "\n".join(logs.output))
+
+        # 2) HTTP 429 가 다른 예외로 감싸져 있어도 정확히 429로 분류 및 Fallback 차단
+        wrapped_429_inner = type("RateLimitError", (Exception,), {"status_code": 429})(
+            "upstream 429"
+        )
+        wrapped_429 = RuntimeError("wrapper failure")
+        wrapped_429.__cause__ = wrapped_429_inner
+
+        mock_wrapped_429 = MagicMock()
+        mock_wrapped_429.interactions.create.side_effect = wrapped_429
+        with patch.dict(os.environ, enabled_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_wrapped_429
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as wrapped_logs:
+            res_w429 = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
+        self.assertEqual(res_w429.status_code, 429)
+        self.assertEqual(mock_wrapped_429.interactions.create.call_count, 1)
+        self.assertIn("fallback_decision=http_429_blocked", "\n".join(wrapped_logs.output))
+
+        # 3) 단순 메시지에 숫자 "429"만 포함된 일반 오류는 Rate Limit으로 오분류하지 않고 opt-in에도 차단
+        ambiguous_429_msg = RuntimeError("connection dropped near request id 4290 (port 429)")
+        mock_ambiguous = MagicMock()
+        mock_ambiguous.interactions.create.side_effect = ambiguous_429_msg
+        opt_in_env = {**enabled_env, "GEMINI_FALLBACK_ON_RATE_LIMIT": "true"}
+        with patch.dict(os.environ, opt_in_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_ambiguous
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as amb_logs:
+            res_amb = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
+        self.assertEqual(res_amb.status_code, 502)
+        self.assertEqual(mock_ambiguous.interactions.create.call_count, 1)
+        amb_log_str = "\n".join(amb_logs.output)
+        self.assertIn("error_category=기타 API 오류", amb_log_str)
+        self.assertIn("fallback_decision=non_fallback_error", amb_log_str)
+
+        # 4) 구조화된 RESOURCE_EXHAUSTED 분류 및 opt-in 정책 (기본 차단 / on_rate_limit=true 시 허용)
+        structured_re_err = type(
+            "QuotaErr",
+            (Exception,),
+            {"body": {"error": {"status": "RESOURCE_EXHAUSTED"}}},
+        )("quota exhausted")
+        wrapped_re_err = RuntimeError("wrapped resource exhausted")
+        wrapped_re_err.__cause__ = structured_re_err
+
+        mock_re_blocked = MagicMock()
+        mock_re_blocked.interactions.create.side_effect = wrapped_re_err
+        with patch.dict(os.environ, enabled_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_re_blocked
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as re_blocked_logs:
+            res_re_blocked = self.client.post(
+                "/api/ai/analyze-notice", json={"raw_notice": "공지"}
+            )
+        self.assertEqual(res_re_blocked.status_code, 429)
+        self.assertEqual(mock_re_blocked.interactions.create.call_count, 1)
+        re_blocked_str = "\n".join(re_blocked_logs.output)
+        self.assertIn("error_category=HTTP 429", re_blocked_str)
+        self.assertIn("fallback_decision=http_429_blocked", re_blocked_str)
+
+        mock_re_opt_in = MagicMock()
+        mock_re_opt_in.interactions.create.side_effect = [
+            wrapped_re_err,
+            _make_interaction(SAMPLE_ANALYSIS),
+        ]
+        with patch.dict(os.environ, opt_in_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_re_opt_in
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as re_opt_logs:
+            res_re_opt = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
+        self.assertEqual(res_re_opt.status_code, 200)
+        self.assertEqual(mock_re_opt_in.interactions.create.call_count, 2)
+        self.assertIn("fallback_decision=http_429_opt_in", "\n".join(re_opt_logs.output))
+
+    def test_22_schema_vs_http_502_budget_and_external_client_paths(self) -> None:
+        """Schema 실패 vs 실제 HTTP 502 로그 구분, 2차 호출 잔여 timeout, 외부 client 경로 검증."""
+        import logging
+        import httpx2
+        from google import genai
+        from google.genai._gaos.lib import compat_errors
+
+        enabled_env = {
+            "GEMINI_API_KEY": "test_key",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_FALLBACK_ENABLED": "true",
+            "GEMINI_FALLBACK_MODEL": "gemini-3.1-flash-lite",
+        }
+
+        # 1) 실제 SDK HTTP 502 vs 유효 JSON이지만 Schema 검증 실패 로그 및 동작 구분
+        req = httpx2.Request("POST", "https://generativelanguage.googleapis.com/v1beta/interactions")
+        resp_502 = httpx2.Response(502, request=req)
+        sdk_502 = compat_errors.APIError.generate(502, {"error": {"message": "bad gateway"}}, None, resp_502)
+
+        mock_502 = MagicMock()
+        mock_502.interactions.create.side_effect = [sdk_502, _make_interaction(SAMPLE_ANALYSIS)]
+        with patch.dict(os.environ, enabled_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_502
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs_502:
+            res_502 = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
+        self.assertEqual(res_502.status_code, 200)
+        self.assertEqual(mock_502.interactions.create.call_count, 2)
+        log_502_str = "\n".join(logs_502.output)
+        self.assertIn("http_status=502", log_502_str)
+        self.assertIn("error_category=HTTP 5xx", log_502_str)
+        self.assertIn("fallback_triggered=True", log_502_str)
+        self.assertIn("fallback_decision=http_502", log_502_str)
+        self.assertIn("max_attempts=1", log_502_str)
+
+        schema_invalid_payload = {**SAMPLE_ANALYSIS, "due_date": "2026-99-99"}
+        mock_schema_err = MagicMock()
+        mock_schema_err.interactions.create.return_value = _make_interaction(schema_invalid_payload)
+        with patch.dict(os.environ, enabled_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_schema_err
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs_schema:
+            res_schema = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
+        self.assertEqual(res_schema.status_code, 502)
+        self.assertEqual(mock_schema_err.interactions.create.call_count, 1)
+        log_schema_str = "\n".join(logs_schema.output)
+        self.assertIn("http_status=none", log_schema_str)
+        self.assertIn("error_category=기타 API 오류", log_schema_str)
+        self.assertIn("fallback_triggered=False", log_schema_str)
+        self.assertIn("fallback_decision=response_error_blocked", log_schema_str)
+        self.assertIn("final_exception=GeminiResponseError", log_schema_str)
+
+        # 2) 1차 호출에 20초 소요 후 실패 시 2차 호출의 timeout이 잔여 25.0초로 계산됨
+        mock_budget_calc = MagicMock()
+        mock_budget_calc.interactions.create.side_effect = [
+            sdk_502,
+            _make_interaction(SAMPLE_ANALYSIS),
+        ]
+        # monotonic 호출 순서:
+        # request_start(0.0) -> attempt1 elapsed(0.0) -> attempt1 start(0.0) ->
+        # attempt1 end(20.0) -> remaining_after(20.0 -> 25.0s) ->
+        # attempt2 elapsed(20.0 -> timeout=25.0) -> attempt2 start(20.0) -> attempt2 end(21.0)
+        with patch.dict(os.environ, enabled_env, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=mock_budget_calc
+        ), patch(
+            "services.gemini_service.time.monotonic",
+            side_effect=[0.0, 0.0, 0.0, 20.0, 20.0, 20.0, 20.0, 21.0],
+        ):
+            out = gemini_service.analyze_notice("과제 공지")
+        self.assertEqual(out, SAMPLE_ANALYSIS)
+        self.assertEqual(mock_budget_calc.interactions.create.call_count, 2)
+        self.assertEqual(
+            mock_budget_calc.interactions.create.call_args_list[0].kwargs["timeout"], 30.0
+        )
+        self.assertEqual(
+            mock_budget_calc.interactions.create.call_args_list[1].kwargs["timeout"], 25.0
+        )
+
+        # 3) Fallback 비활성화 상태 기존 재시도 유지 + 외부 client 주입 시 로그 정확성 검증
+        disabled_env = {
+            "GEMINI_API_KEY": "test_key",
+            "GEMINI_MODEL": "gemini-3.5-flash-lite",
+        }
+        default_sdk_client = genai.Client(api_key="dummy_unit_key")
+        with patch.dict(os.environ, disabled_env, clear=True), patch.object(
+            default_sdk_client.interactions,
+            "create",
+            return_value=_make_interaction(SAMPLE_ANALYSIS),
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as ext_default_logs:
+            gemini_service.analyze_notice("과제 공지", client=default_sdk_client)
+        self.assertIn("max_attempts=5", "\n".join(ext_default_logs.output))
+
+        fallback_ready_client = gemini_service.get_gemini_client("dummy_unit_key", max_attempts=1)
+        with patch.dict(os.environ, enabled_env, clear=True), patch.object(
+            fallback_ready_client.interactions,
+            "create",
+            return_value=_make_interaction(SAMPLE_ANALYSIS),
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as ext_one_logs:
+            gemini_service.analyze_notice("과제 공지", client=fallback_ready_client)
+        self.assertIn("max_attempts=1", "\n".join(ext_one_logs.output))
+
+        unreadable_stub = MagicMock()
+        unreadable_stub.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        with patch.dict(os.environ, enabled_env, clear=True), self.assertLogs(
+            "services.gemini_service", level=logging.INFO
+        ) as ext_unknown_logs:
+            gemini_service.analyze_notice("과제 공지", client=unreadable_stub)
+        self.assertIn("max_attempts=unknown", "\n".join(ext_unknown_logs.output))
+
 
 class TaskCrudRegressionTest(IsolatedDbTestCase):
     """기존 과제 CRUD API 29개 시나리오 회귀 테스트."""

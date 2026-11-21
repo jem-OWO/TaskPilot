@@ -162,24 +162,39 @@
       ? reqItems.join('\n')
       : String(cur.requirements == null ? '' : cur.requirements);
 
+    var aiWarnings = [];
+    var fieldNotices = [];
     var warnings = [];
-    function addWarning(msg) {
-      if (msg && warnings.indexOf(msg) === -1) warnings.push(msg);
+
+    function pushUnique(target, msg) {
+      if (msg && target.indexOf(msg) === -1) target.push(msg);
+    }
+    function addAiWarning(msg) {
+      if (!msg) return;
+      pushUnique(aiWarnings, msg);
+      pushUnique(warnings, msg);
+    }
+    function addFieldNotice(msg) {
+      if (!msg) return;
+      if (aiWarnings.indexOf(msg) === -1) {
+        pushUnique(fieldNotices, msg);
+      }
+      pushUnique(warnings, msg);
     }
 
     if (Array.isArray(src.uncertain_fields)) {
-      src.uncertain_fields.map(cleanStr).filter(Boolean).forEach(addWarning);
+      src.uncertain_fields.map(cleanStr).filter(Boolean).forEach(addAiWarning);
     }
     if (!extractedCourse) {
-      addWarning('수강 과목명이 추출되지 않았습니다. 과목명을 확인해 주세요.');
+      addFieldNotice('수강 과목명이 추출되지 않았습니다. 과목명을 확인해 주세요.');
     }
     if (!extractedDate) {
-      addWarning('마감일이 추출되지 않았습니다. 마감 날짜를 확인해 주세요.');
+      addFieldNotice('마감일이 추출되지 않았습니다. 마감 날짜를 확인해 주세요.');
     } else if (!extractedTime) {
-      addWarning('마감일은 있으나 마감 시간이 추출되지 않아 비워 두었습니다. 마감 시간을 직접 입력해 주세요.');
+      addFieldNotice('마감일은 있으나 마감 시간이 추출되지 않아 비워 두었습니다. 마감 시간을 직접 입력해 주세요.');
     }
     if (nextTitle.trim().length > TITLE_MAX) {
-      addWarning('추출된 과제명이 ' + TITLE_MAX + '자를 초과합니다(' + nextTitle.trim().length + '자). ' + TITLE_MAX + '자 이내로 수정해 주세요.');
+      addFieldNotice('추출된 과제명이 ' + TITLE_MAX + '자를 초과합니다(' + nextTitle.trim().length + '자). ' + TITLE_MAX + '자 이내로 수정해 주세요.');
     }
 
     return {
@@ -192,7 +207,9 @@
         raw_notice: cur.raw_notice,
         status: cur.status
       },
-      warnings: warnings
+      warnings: warnings,
+      aiWarnings: aiWarnings,
+      fieldNotices: fieldNotices
     };
   }
 

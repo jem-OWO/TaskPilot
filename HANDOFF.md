@@ -1,6 +1,6 @@
 # TaskPilot 개발 인수인계 문서
 
-> 마지막 갱신: 2026-11-21
+> 마지막 갱신: 2026-11-22
 > 기준 브랜치: `main`
 
 ## 문서 사용 규칙
@@ -18,6 +18,217 @@
 ## TaskPilot 분석 보고: 현재 진행 상황과 다음 작업
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
+
+### 최근 작업 기록 (2026-11-22): 10단계-19차(복수 과제 경고 패턴 보완 및 회귀 테스트)
+
+- **이번 작업에서 구현하거나 수정한 내용:**
+  - `static/js/task_form.js` `isMultiTaskWarning()` 정규식 보완: 기존(`2건`, `2개`, `복수`, `별도 과제`, `두 번째 과제`, `추가 과제`, `나머지 과제`)에 더해 `여러 과제`, `여러 개의 과제`, `다수의 과제`, `또 다른 과제`, 2 이상의 수량+`과제`(`3개 과제`, `4건의 과제`, `3개 이상의 과제`, `두 개의 과제` 등)를 강조 대상으로 인식하고, 단일 과제(`1건의 과제`), 날짜(`2026-12-04 18:00`), 파일 수/분량 등 일반 숫자(`제출 파일 3개 첨부`)는 오탐하지 않도록 수정
+  - `tests/test_task_form_warnings.py`에 `test_03_multitask_warning_highlighting_patterns_and_negatives` 추가(긍정 13종·부정 5종·빈 문자열·그룹 분리·`scrollIntoView` 동작 검증; 기존 경고 UI/CSS/API/프롬프트·Fallback 설정 미변경)
+- **변경된 파일과 각 파일의 역할:**
+  - `static/js/task_form.js`: `isMultiTaskWarning()` 복수 과제 강조 판별 패턴 보완
+  - `tests/test_task_form_warnings.py`: 복수 과제 강조 긍정/부정 패턴 회귀 테스트 `test_03` 추가(총 3개)
+  - `HANDOFF.md`: 10단계-19차 구현 내역 및 테스트 수(64 -> 65) 갱신
+- **실행한 테스트와 통과·실패 결과:**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` -> `Ran 65 tests in 9.955s` -> `OK` (실패 0, 오류 0, 스킵 0; `--live` 실제 API 호출 제외)
+
+### 최근 작업 기록 (2026-11-22): 10단계-17차(Gemini API Fallback 오류 분류 및 시간 예산 안전성 보강)
+
+- **이번 작업에서 구현하거나 수정한 내용:**
+  - `services/gemini_service.py` `_is_transient_connection_exception()` 정교화: `APIConnectionError`를 일괄 허용하지 않고 예외 원인 체인(`__cause__`/`__context__`)을 확인하여 `httpx2.ConnectError` / `ConnectionRefusedError` / `socket.gaierror` 등 연결 수립 단계 실패만 Fallback 허용하고, `ReadError`/`WriteError`/`CloseError`/`ProtocolError`/`DecodingError`/`StreamError`/`BrokenPipeError`/`ConnectionResetError`/`EOFError` 및 원인 불명 `APIConnectionError`는 보수적으로 차단(`non_fallback_error`)
+  - `services/gemini_service.py` `_is_rate_limit_exception()` 개선: 원인 체인 전체와 신뢰 가능한 HTTP 상태(`status_code`/`response.status_code`/`body.error.code`), 예외 클래스(`RateLimit`/`ResourceExhausted`/`TooManyRequests`/`QuotaExceeded`), 구조화된 오류 코드(`data.error.code`/`body.error.status` 등)를 기준으로 분류하고 단순 메시지 내 `"429"` 숫자 문자열 오탐 차단(기존 `GEMINI_FALLBACK_ON_RATE_LIMIT=false` 차단 정책 유지, 불확실한 오류는 opt-in 시에도 차단)
+  - `services/gemini_service.py` 시간 예산·외부 `client` 경로 보완: `analyze_notice()` docstring에 `google-genai` 3.0.0 `Interactions.create()`(`BaseSDK._coerce_timeout_ms()`)의 스칼라 timeout 축약으로 인한 `connect` 전용 상한 불가 및 동기 Flask 소프트 예산(45초 초과 가능성), 외부 `client` 주입 시 `get_gemini_client(..., max_attempts=1)` 사용 필요성을 명시하고, `_resolve_retry_policy_summary()`가 내부 생성(`client_attempts`) vs 외부 `client` 실제 `retry_config.max_retries + 1`(미확인 시 `"unknown"`)을 정확히 로그에 기록하도록 수정
+  - `tests/test_gemini_service.py`에 `test_21_connection_and_rate_limit_classification_refinements`, `test_22_schema_vs_http_502_budget_and_external_client_paths` 추가(실제 API 호출·`.env` 수정 없음, `GEMINI_FALLBACK_ENABLED=false` 유지)
+- **변경된 파일과 각 파일의 역할:**
+  - `services/gemini_service.py`: `_is_transient_connection_exception()`, `_is_rate_limit_exception()`, `_is_rate_limit_code_value()`, `_extract_http_status()`, `_resolve_retry_policy_summary()`, `analyze_notice()` 로깅 및 docstring 보강
+  - `tests/test_gemini_service.py`: `test_21`, `test_22` 추가 (APIConnectionError 원인별 분기, 감싸진 429·숫자 429 오탐 방지·`RESOURCE_EXHAUSTED` opt-in, Schema 실패 vs 실제 SDK HTTP 502 로그 구분, 잔여 timeout 동적 계산, 외부 `client` 재시도 로그 검증)
+  - `HANDOFF.md`: 10단계-17차 보완 내역, 시간 예산/외부 `client` 한계, 테스트 수(62 -> 64) 갱신
+- **실행한 테스트와 통과·실패 결과:**
+  - `.venv\Scripts\python.exe -m unittest tests.test_gemini_service -v` -> 통과 (Gemini Mock 22개 + CRUD 회귀 1개)
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` -> `Ran 64 tests in 9.655s` -> `OK` (실패 0, 오류 0, 스킵 0; `--live` 실제 API 호출 제외)
+
+### 최근 작업 기록 (2026-11-22): 10단계-15차(설정 기반 Gemini API Fallback 구현)
+
+- **이번 작업에서 구현하거나 수정한 내용:**
+  - `services/gemini_service.py`에 환경변수 기반 Gemini API Fallback 구조 구현(기본값 `GEMINI_FALLBACK_ENABLED=false`로 비활성 유지, `GEMINI_MODEL`과 `DEFAULT_GEMINI_MODEL="gemini-3.5-flash-lite"` 및 API 응답 스키마 변경 없음)
+  - 환경변수 지원 추가: `GEMINI_FALLBACK_ENABLED`(기본 `false`), `GEMINI_FALLBACK_MODEL`(빈 값 기본, 동일 모델 입력 시 무시; 활성화 시 권장 설정 예시 `GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite`), 향후 opt-in 확장 플래그 `GEMINI_FALLBACK_ON_READ_TIMEOUT`/`GEMINI_FALLBACK_ON_RATE_LIMIT`/`GEMINI_FALLBACK_ON_RESPONSE_ERROR`(모두 기본 `false`)
+  - 보수적 Fallback 발동 정책(`should_trigger_fallback`) 구현: 일시적 연결 오류(`ConnectError`/`APIConnectionError`/`ConnectionError`), `ConnectTimeout`, `HTTP 500/502/503/504`에 대해서만 최대 1회 Fallback(요청당 최대 2개 모델, `GEMINI_FALLBACK_MAX_MODELS = 2`) 허용; `ReadTimeout`, `HTTP 429`, JSON/Schema 오류(`GeminiResponseError`)는 기본 차단, `HTTP 400/401/403/404`는 항상 차단
+  - SDK 재시도(`max_attempts`)와 Fallback 중첩 방지 및 총 동기 호출 예산 관리: Fallback 활성 시 내부 생성 SDK 클라이언트는 `max_attempts=1` 사용, 전체 동기 요청 기준 총 예산 `GEMINI_FALLBACK_TOTAL_BUDGET_SECONDS = 45.0` 및 최소 잔여 시간 `GEMINI_MIN_FALLBACK_REMAINING_SECONDS = 3.0` 적용
+  - 요청별 안전 진단 로그(`gemini_api_call`)에 `model`, `attempt_index`, `is_fallback`, `fallback_from`, `fallback_reason`, `fallback_triggered`, `fallback_decision`, `duration_ms`, `http_status`, `error_category` 기록 추가(API 키 마스킹 유지)
+  - `.env` 및 미존재 `.env.example`은 수정하지 않고, `tests/test_gemini_service.py`에 Mock 테스트 3개(`test_18`~`test_20`) 추가(실제 Gemini API 호출 없음)
+- **변경된 파일과 각 파일의 역할:**
+  - `services/gemini_service.py`: Fallback 설정 파싱(`_parse_env_bool`, `get_gemini_fallback_config`), 오류 분류/발동 판정(`_is_transient_connection_exception`, `should_trigger_fallback`, `_map_gemini_exception`), `analyze_notice()` Fallback 루프 및 예산·재시도·진단 로깅 구현
+  - `tests/test_gemini_service.py`: `test_18_fallback_disabled_default_and_same_model_guard`, `test_19_fallback_allowed_and_blocked_errors`, `test_20_fallback_failure_max_two_calls_budget_and_redaction` 추가
+  - `HANDOFF.md`: 10단계-15차 구현 내역, 환경변수 설정 안내, 테스트 수(59 -> 62) 및 미해결/다음 항목 갱신
+- **실행한 테스트와 통과·실패 결과:**
+  - `.venv\Scripts\python.exe -m unittest tests.test_gemini_service -v` -> 통과 (Gemini Mock 20개 + CRUD 회귀 1개)
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` -> `Ran 62 tests in 9.375s` -> `OK` (실패 0, 오류 0, 스킵 0; 실제 `--live` API 호출 제외)
+  - `git diff --check` -> 통과 (종료 코드 `0`)
+
+### 최근 작업 기록 (2026-11-22): 10단계-13차(운영 기본 모델 `gemini-3.5-flash-lite` 프롬프트 회귀 검증)
+
+- **실측 결과 (`gemini-3.5-flash-lite`, 기본 Thinking, 10단계-10차 수정 프롬프트, 샘플 A~D 각 1회 총 4회):**
+  - **4/4 모두 `HTTP 200`, JSON 파싱·스키마 검증 통과**, 응답 시간 `3688.0~4390.0 ms` (`thought_tokens=0`).
+  - **샘플 A** (`4390.0 ms`, `703/161/0/864` 토큰): `due_date=null`, `due_time=null` 환각 없이 처리, 불필요한 복수 과제 오경고 없음.
+  - **샘플 B** (`3688.0 ms`, `801/205/0/1006` 토큰): 마감일시(`2026-12-04 18:00`) 및 복합 제출 조건(ZIP, 파일명, 코드·PNG·PDF, 20% 감점) 누락 없이 추출, `uncertain_fields=[]`.
+  - **샘플 C** (`4000.0 ms`, `717/169/0/886` 토큰): `due_date="2026-12-11"`, `due_time=null` 유지 및 `"당일 자정까지 온라인 추가 접수 불가"` 조건을 `requirements`에 포함, `uncertain_fields` 2건 기록.
+  - **샘플 D** (`3750.0 ms`, `746/217/0/963` 토큰): 1번 과제(`요구사항 명세서 작성`, `2026-12-08 23:59`, `.docx`)만 비혼합 추출하고 `uncertain_fields`에 복수 과제 2건 존재·2번 과제 제목·마감일시(`2026-12-15 14:00`) 경고 기록(단, 2번 과제 `PPTX` 형식은 경고에 미포함).
+- **코드·설정 변경 여부:** 프롬프트, `DEFAULT_GEMINI_MODEL`, `.env`, timeout/retry, DB, UI는 전혀 수정하지 않았습니다.
+
+### 최근 작업 기록 (2026-11-22): 10단계-12차(AI 분석 경고 UX 개선 및 프론트엔드 테스트)
+
+- **이번 작업에서 구현/수정한 내용:**
+  1. **AI 경고 vs 필드 누락 안내 분리 및 자동 스크롤 (`static/js/utils.js`, `static/js/task_form.js`, `static/css/pages.css`):**
+     - `utils.mergeNoticeAnalysis()`가 기존 `warnings`를 유지하면서 `aiWarnings`(`uncertain_fields` 중복·공백 제거)와 `fieldNotices`(과목명/날짜/시간 누락·60자 초과 안내)를 분리 반환하도록 개선했습니다.
+     - `task_form.js`의 `renderAnalyzeFeedback()`에서 `AI 확인 필요`(`.analyze-feedback-group-ai`)와 `입력 보완`(`.analyze-feedback-group-fields`) 그룹을 시각적으로 구분해 렌더링하고, 복수 과제 관련 AI 경고 항목에는 `.analyze-feedback-item-priority` 강조 스타일을 적용했습니다.
+     - 경고가 1개 이상일 때만 `analyzeFeedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' })`로 시야에 노출하고, 경고가 없으면 기존 성공 안내(`.alert-success`)를 유지하며 과제 등록 버튼·DB 저장 구조(`uncertain_fields` 미저장)는 변경하지 않았습니다.
+  2. **프론트엔드 자동화 테스트 추가 (`tests/test_task_form_warnings.py`):**
+     - 헤드리스 Chrome/Edge + Flask `/tasks/new` 마크업으로 `test_01_merge_notice_analysis_separates_ai_warnings_and_deduplicates`, `test_02_ui_renders_ai_warnings_scrolls_and_keeps_submit_enabled` 2개 테스트 추가.
+- **실행한 테스트와 결과:**
+  - `.venv\Scripts\python.exe -m unittest tests.test_task_form_warnings -v` → **2개 통과(`OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **59개 모두 통과(`OK`)** (실제 Gemini API 미호출)
+
+### 최근 작업 기록 (2026-11-22): 10단계-10차(복수 과제 감지 및 누락 방지 개선)
+
+- **이번 작업에서 구현/수정한 내용:**
+  1. **시스템 프롬프트 규칙 보완 (`services/gemini_service.py` `build_system_instruction()`):**
+     - `NOTICE_ANALYSIS_SCHEMA`·단일 과제 구조·기본 모델(`gemini-3.5-flash-lite`)·재시도·타임아웃은 유지하면서 기존 9가지 원칙을 **10가지 원칙**으로 보완했습니다.
+     - **원칙 6**: 실질적 과제 수행/제출 조건(제출물·파일 형식·파일명 규칙·제출 장소·플랫폼/방식·제출 기한 제한·지각/추가 접수 제한·불가 조건·감점/주의사항)을 `requirements`에 빠짐없이 추출하되 없는 조건 생성 금지.
+     - **원칙 9 (신규)**: 복수 과제(2개 이상) 감지 → 여러 과제의 마감일·형식을 섞지 않고 대표 과제 1개만 추출한 뒤 나머지 과제 존재 경고(가능 시 제목·마감일시 포함)를 `uncertain_fields`에 필수 기록(단일 과제 공지에는 불필요한 경고 금지).
+  2. **단위 테스트 추가 (`tests/test_gemini_service.py`):**
+     - `test_17_prompt_multi_task_detection_and_requirement_rules` 추가(복수 과제 감지·비혼합·경고·단일 과제 비오탐·제출 제한 규칙 및 스키마 6개 필수 필드 유지 검증).
+- **실행한 테스트 및 실측 결과:**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **57개 모두 통과(`OK`)** (Mock/회귀 테스트)
+  - 실측 검증(`gemini-3.1-flash-lite`, 기본 Thinking, 샘플 C·D 각 1회, 총 2회):
+    - **샘플 C** (`4375.0 ms`, `717/176/0/893` 토큰): `due_date="2026-12-11"`, `due_time=null` 유지 및 기존 누락 조건 `"당일 자정까지 온라인 추가 접수 불가"`가 `requirements`에 반영됨.
+    - **샘플 D** (`3953.0 ms`, `746/205/0/951` 토큰): 1번 과제(`요구사항 명세서 작성`, `2026-12-08 23:59`, `Word(.docx)`)만 비혼합 추출하고, `uncertain_fields`에 2건 존재 사실 및 2번 과제(`UI 프로토타입 발표 자료`, `2026-12-15 14:00`, `PPTX`) 경고가 기록됨(이전 `[]`에서 개선).
+- **남은 한계 및 다음 작업:**
+  - 단일 과제 스키마 한계상 2개 과제를 동시에 구조화 등록할 수 없어 사용자가 경고를 보고 별도 등록해야 함 (`gemini-3.5-flash-lite` 대상 회귀 실측 및 Fallback 구현 여부는 추후 결정).
+
+### 최근 작업 기록 (2026-11-22): 10단계-9차(`gemini-3.1-flash-lite` 복합 공지 추출 품질 검증)
+
+- **실험 개요 (`gemini-3.1-flash-lite`, 기본 Thinking, 샘플 A~D 각 1회, 총 4회 호출):**
+  - 기존 [scripts/benchmark_models.py](file:///c:/Projects/TaskPilot/scripts/benchmark_models.py)의 `benchmark_model()`을 재사용해 워크스페이스 코드 수정 없이 실행했습니다.
+  - **4/4 모두 `HTTP 200`, JSON 파싱·스키마 검증 통과**, 응답 시간 `3922.0~4906.0 ms` (`thought_tokens=0` 확인).
+  - **샘플 A(상대적 마감일):** `due_date=null`, `due_time=null`로 임의 날짜 생성 없이 처리, `uncertain_fields` 1건 적절히 기록 (`4906.0 ms`, `516/121/637` 토큰).
+  - **샘플 B(복합 요구사항):** 제목·과목명·마감일시(`2026-12-04 18:00`) 및 요구사항 7건 누락 없이 추출 (`3922.0 ms`, `614/210/824` 토큰).
+  - **샘플 C(날짜/시간 모호성):** `due_date="2026-12-11"`, `due_time=null`로 임의 시간(`23:59` 등) 미생성, `uncertain_fields` 기록 (`4094.0 ms`, `530/118/648` 토큰; 다만 "자정까지 온라인 추가 접수 불가" 안내 문구는 `requirements`에 미포함).
+  - **샘플 D(여러 과제 혼합):** 단일 과제 스키마 한계상 1번 과제(`개인 과제 - 요구사항 명세서 작성`, `2026-12-08 23:59`, `.docx`)만 추출해 2개 과제를 섞지는 않았으나, `uncertain_fields=[]`로 **2번 과제 누락/복수 과제 존재 사실을 경고하지 못한 한계** 확인 (`4422.0 ms`, `559/89/648` 토큰).
+
+### 최근 작업 기록 (2026-11-22): 10단계-8차(벤치마크 결과 출력 정보 보강)
+
+- **이번 작업에서 구현/수정한 내용:**
+  1. **추출 필드·사용량·실패 정보 출력 보강 (`scripts/benchmark_models.py`):**
+     - `_extract_usage_tokens(interaction)`으로 `google-genai==3.0.0` `Interaction.usage`(`Usage`: `total_input_tokens`, `total_output_tokens`, `total_thought_tokens`, `total_tokens`)에서 실제 정수값만 추출하고, 미제공 시 추정 없이 `None`/`확인 불가` 처리했습니다.
+     - 결과 dict에 `course_name`, `due_date_only`, `due_time`, `uncertain_fields`, `input_tokens`, `output_tokens`, `thought_tokens`, `total_tokens`, `token_usage_status`, `response_received`를 추가했습니다 (기존 `due_date` 요약 포맷 및 CLI 인자·JSON 호환성 유지).
+     - `format_results_table()` 및 `format_results_details()`를 통해 성공 시 전체 추출 정보·요구사항·불확실 필드·토큰 수를, 실패 시 예외 클래스·오류 분류·HTTP 상태·응답 본문 수신/미수신 여부 및 추출 평가 불가를 명확히 표시합니다.
+  2. **Mock 단위 테스트 추가 (`tests/test_benchmark_models.py`):**
+     - `test_10_outputs_full_extracted_fields_and_usage_metadata`, `test_11_missing_usage_shows_unknown_and_failures_do_not_fake_extraction` 추가(총 11개).
+- **실행한 테스트와 결과:**
+  - CLI `--dry-run` 2종(기본, `--models gemini-3.1-flash-lite`) 확인
+  - `.venv\Scripts\python.exe -m unittest tests.test_benchmark_models -v` → **11개 통과(`OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **56개 모두 통과(`OK`)** (실제 Gemini API 미호출)
+
+### 최근 작업 기록 (2026-11-22): 10단계-7차(`gemini-3.1-flash-lite` 기본 설정 실측 벤치마크)
+
+- **실측 결과 (`scripts/benchmark_models.py --models gemini-3.1-flash-lite`, 단독 1회 실행):**
+  - 대상 모델·설정: `gemini-3.1-flash-lite`, 기본 Thinking 설정(`--thinking-level` 미지정, Free Tier 프로젝트 API 키, `GEMINI_TIMEOUT_SECONDS = 30`, `GEMINI_MAX_ATTEMPTS = 2`)
+  - 결과: **검증 완료** (`api_success = True`, `http_status = 200`, `duration_ms = 5250.0`, `json_parsed = True`, `validation_passed = True`)
+  - 추출 결과: 제목 `'Python 기초 실습'`, 마감일 `'2026-12-10 23:59'`, 요구사항 `3`개(`['반복문을 활용한 프로그램 작성', '소스 코드 제출', '실행 결과 스크린샷 첨부']`); `course_name`·`uncertain_fields`·토큰 사용량·비용은 스크립트 기본 출력에 미포함되어 확인 불가
+- **비교 요약:**
+  - `gemini-3.5-flash-lite`: 정상 응답 및 실제 TaskPilot 과제 저장 성공
+  - `gemini-3.6-flash` (기본 `medium` `30656.0 ms` / `minimal` `30688.0 ms`): 모두 `ReadTimeout` 실패
+  - `gemini-3.1-flash-lite` (기본 Thinking): `5250.0 ms` 정상 응답·스키마 검증 통과 (단, 1회 실측으로 장기 안정성 미확정 및 2027-05-07 종료 예정 유의)
+- **코드·설정 변경 여부:** `services/gemini_service.py`, `.env`, `scripts/benchmark_models.py`, 테스트 코드 등 미수정
+
+### 최근 작업 기록 (2026-11-22): 10단계-6차(`gemini-3.1-flash-lite` 벤치마크 후보 추가)
+
+- **이번 작업에서 구현/수정한 내용:**
+  1. **`gemini-3.1-flash-lite` 선택 후보 등록 (`scripts/benchmark_models.py`):**
+     - 기존 `DEFAULT_MODELS`(`gemini-3.8-flash`, `gemini-3.5-flash-lite`)와 `gemini-3.6-flash` 등록 및 실측 기록은 그대로 유지하면서 `OPTIONAL_CANDIDATE_MODELS`에 `"gemini-3.1-flash-lite"`를 추가했습니다.
+     - `MODEL_SPECS["gemini-3.1-flash-lite"]`에 공식 지원 정보(`default_thinking_level="minimal"`, `supported_thinking_levels=("minimal", "low", "medium", "high")`, Free Tier 지원, SDK `3.0.0` 등재)를 등록했습니다. (참고: 공식 Deprecation 일정상 2027-05-07 종료 예정, 권고 대체 `gemini-3.5-flash-lite`)
+     - `--models gemini-3.1-flash-lite` 단독 선택, `--thinking-level` 사전 검증, `--dry-run` 표시, Gemini 4 보호 정책 모두 호환되며 실제 API 호출·기본 모델 변경·운영 서비스(`services/gemini_service.py`) 수정은 하지 않았습니다.
+  2. **단위 테스트 확장 (`tests/test_benchmark_models.py`):**
+     - `test_09_supports_gemini_3_1_flash_lite_candidate_and_thinking_levels` 추가(총 9개): 후보 등록, 단독 선택, 지원/미지원 Thinking 검증, Dry-run 표시 및 API 0회 호출 검증.
+- **실행한 테스트와 결과:**
+  - CLI `--dry-run` (`--models gemini-3.1-flash-lite --dry-run`, `--thinking-level minimal --dry-run`, 기본 `--dry-run`, `--include-gemini4 --dry-run` 차단) 확인
+  - `.venv\Scripts\python.exe -m unittest tests.test_benchmark_models -v` → **9개 통과(`OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **54개 모두 통과(`OK`)** (실제 Gemini API 미호출)
+- **다음 작업에서 진행할 항목:**
+  - 사용자 승인 후 `gemini-3.1-flash-lite` 단독 실측 벤치마크 실행
+
+### 최근 작업 기록 (2026-11-22): 10단계-5차(`gemini-3.6-flash` Minimal 실측 벤치마크)
+
+- **실측 결과 (`scripts/benchmark_models.py --models gemini-3.6-flash --thinking-level minimal`, 단독 1회 실행):**
+  - 대상 모델·설정: `gemini-3.6-flash`, `thinking_level="minimal"` (`GEMINI_TIMEOUT_SECONDS = 30`, `GEMINI_MAX_ATTEMPTS = 2`, Free Tier 프로젝트 API 키)
+  - 결과: **검증 실패** (`api_success = False`, `http_status = None`, `duration_ms = 30688.0`, `exception_class = APITimeoutError`, `error_category = ReadTimeout`)
+  - JSON 파싱·스키마 검증·과제 추출: API 타임아웃 실패로 평가 불가(`실패` / 추출 없음)
+  - 토큰 사용량·예상 비용: 응답 미수신으로 확인 불가
+- **비교 요약:**
+  - `gemini-3.5-flash-lite`: 정상 응답 및 실제 TaskPilot 과제 저장 성공
+  - `gemini-3.6-flash` (기본 Thinking `medium`): `30656.0 ms` `ReadTimeout` 실패
+  - `gemini-3.6-flash` (`minimal`): `30688.0 ms` `ReadTimeout` 실패 (Thinking 하향으로도 30초 내 응답 미달성)
+- **코드·설정 변경 여부:** `services/gemini_service.py`, `.env`, `scripts/benchmark_models.py`, 테스트 코드 등 미수정
+
+### 최근 작업 기록 (2026-11-22): 10단계-4차(벤치마크 전용 Thinking 수준 선택 기능 추가)
+
+- **이번 작업에서 구현/수정한 내용:**
+  1. **벤치마크 전용 `--thinking-level` 옵션 및 모델별 지원 검증 (`scripts/benchmark_models.py`):**
+     - `--thinking-level minimal|low|medium|high` (기본값 `None`)를 추가했습니다.
+     - 미지정 시 `generation_config`를 전달하지 않고 기존 동작을 유지하며, 지정 시에만 `generation_config={"thinking_level": ...}`을 전달합니다.
+     - `MODEL_SPECS`에 `supported_thinking_levels`/`default_thinking_level`을 정의하고 `validate_thinking_level()`로 API 호출 전 사전 차단(`ValueError`, exit code `2`)합니다 (`gemini-3.5-flash-lite`·`gemini-3.6-flash`: 4종, `gemini-3.8-flash`: `low|medium|high`, `minimal` 차단).
+     - `--dry-run` 결과에 선택 모델, Thinking 설정(`minimal`/`low` 등 또는 `기본값 사용`), 실제 API 호출 예정 여부(`will_call`, `dry-run(호출 예정)`/`dry-run(미선택)`)를 표시합니다.
+     - 실제 API 호출, `services/gemini_service.py`, `.env`, 기본 모델, 재시도·타임아웃 정책은 변경하지 않았습니다.
+  2. **Mock 단위 테스트 확장 (`tests/test_benchmark_models.py`):**
+     - `test_07_thinking_level_passed_only_when_specified_and_omitted_by_default`, `test_08_thinking_level_model_support_validation_and_dry_run_display` 추가(총 8개).
+- **변경된 파일과 역할:**
+  - `scripts/benchmark_models.py`: `--thinking-level` CLI 옵션, 모델별 지원 검증, `generation_config` 조건부 전달, Dry-run Thinking/호출 예정 표시
+  - `tests/test_benchmark_models.py`: Thinking 전달/생략·지원 수준 검증·`3.8-flash minimal` 차단·Dry-run Mock 테스트 2개 추가
+- **실행한 테스트와 결과:**
+  - CLI `--dry-run` 3종(`gemini-3.6-flash --thinking-level minimal/low`, `gemini-3.8-flash --thinking-level minimal` 차단 exit `2`) 확인
+  - `.venv\Scripts\python.exe -m unittest tests.test_benchmark_models -v` → **8개 통과(`OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **53개 모두 통과(`OK`)** (실제 Gemini API 미호출)
+- **다음 작업에서 진행할 항목:**
+  - 사용자 승인 후 `gemini-3.6-flash --thinking-level minimal` (필요 시 `low`) 1회 실측 벤치마크 수행
+
+### 최근 작업 기록 (2026-11-22): 10단계-2차(`gemini-3.6-flash` 실측 벤치마크)
+
+- **실측 결과 (`scripts/benchmark_models.py --models gemini-3.6-flash`, 단독 1회 실행):**
+  - 대상 모델: `gemini-3.6-flash` (Free Tier 프로젝트 API 키, 기본 설정 `GEMINI_TIMEOUT_SECONDS = 30`, `GEMINI_MAX_ATTEMPTS = 2`)
+  - 결과: **검증 실패** (`api_success = False`, `http_status = None`, `duration_ms = 30656.0`, `exception_class = APITimeoutError`, `error_category = ReadTimeout`, `support_status = 공식 지원 (일시 오류/지연)`)
+  - JSON 파싱·스키마 검증·과제 추출: API 타임아웃 실패로 수행 불가(`실패` / 추출 없음)
+  - 토큰 사용량·예상 비용·SDK 내부 재시도 발생 여부: 벤치마크 스크립트/예외 응답에 미포함되어 확인 불가
+- **코드·설정 변경 여부:**
+  - `services/gemini_service.py`, `.env`, 기본 모델(`gemini-3.5-flash-lite`), `scripts/benchmark_models.py`, 테스트 코드는 수정하지 않았습니다.
+- **다음 작업에서 진행할 항목:**
+  - `gemini-3.6-flash`가 기본 설정(Thinking 기본 `medium`, 타임아웃 `30s`)에서 `ReadTimeout(30656.0 ms)`을 기록했으므로, Fallback 설계·구현 시 `gemini-3.6-flash` 사용 여부, Thinking 레벨 제어 또는 다른 저지연 대체 후보(`gemini-3.1-flash-lite`, `gemini-2.5-flash` 등) 검토 필요
+
+### 최근 작업 기록 (2026-11-22): 10단계-1차(Fallback 후보 모델 벤치마크 준비)
+
+- **이번 작업에서 구현/수정한 내용:**
+  1. **Fallback 후보 `gemini-3.6-flash` 벤치마크 선택 지원 (`scripts/benchmark_models.py`):**
+     - `DEFAULT_MODELS`(`gemini-3.8-flash`, `gemini-3.5-flash-lite`) 및 기본 동작은 유지하면서 `OPTIONAL_CANDIDATE_MODELS = ("gemini-3.6-flash",)`와 `MODEL_SPECS["gemini-3.6-flash"]`를 추가했습니다.
+     - `--models <ID ...>`(공백/쉼표 구분 지원) 및 `--include-3-6-flash` CLI 옵션을 추가하고 `select_models()`·`run_benchmark()`에서 중복 모델 1회 호출 제한과 미지원 모델 차단(`ValueError`, exit code 2)을 적용했습니다.
+     - Gemini 4 후보(`gemini-4-neon`, `gemini-4-hydrogen`)는 `--models`로 직접 지정한 경우에도 `--confirm-paid` 없이는 차단되도록 안전장치를 유지했습니다.
+     - `--dry-run` 출력에서 `dry-run(호출 예정)` / `dry-run(미선택)`으로 모델별 호출 대상을 구분 표시하며, 실제 Gemini API 호출·기본 모델 변경·Fallback 구현·`.env` 수정은 수행하지 않았습니다.
+  2. **벤치마크 단위 테스트 확장 (`tests/test_benchmark_models.py`):**
+     - `test_05_supports_explicit_3_6_flash_selection_and_deduplication`, `test_06_dry_run_displays_targets_without_calling_api`를 추가해 `gemini-3.6-flash` 선택, 중복 1회 제한, 미지원 모델/Gemini 4 차단, Dry-run API 미호출을 검증했습니다.
+- **변경된 파일과 역할:**
+  - `scripts/benchmark_models.py`: `--models` / `--include-3-6-flash` 지원, `gemini-3.6-flash` 스펙 추가, 중복 1회 제한 및 Dry-run 대상 구분 표시
+  - `tests/test_benchmark_models.py`: `gemini-3.6-flash` 선택·중복 제한·Dry-run Mock 테스트 2개 추가(총 6개)
+- **실행한 테스트와 결과:**
+  - CLI `--dry-run` 4종(`--dry-run`, `--models gemini-3.6-flash --dry-run`, `--include-3-6-flash --dry-run`, `--include-gemini4 --dry-run` 차단 exit 2) 확인
+  - `.venv\Scripts\python.exe -m unittest tests.test_benchmark_models -v` → **6개 통과(`OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **51개 모두 통과(`OK`)** (실제 Gemini API 미호출)
+- **현재 확인된 문제와 미해결 사항:**
+  - `gemini-3.6-flash` 단독 실측 벤치마크에서 기본(`medium`, `30656.0 ms`) 및 `minimal`(`30688.0 ms`) 모두 `APITimeoutError / ReadTimeout` 발생 — 현재 30초 동기 호출 구조의 Fallback 후보로는 부적합
+  - 단일 과제 JSON Schema 구조상 복수 과제 혼합 공지는 1건만 추출되고 나머지 과제는 `uncertain_fields` 경고 안내에 의존(별도 수동 등록 필요)
+  - 설정 기반 Gemini Fallback은 기본값(`GEMINI_FALLBACK_ENABLED=false`)으로 비활성 상태이며, `google-genai` 3.0.0 `Interactions.create()`(`BaseSDK._coerce_timeout_ms()`)가 `httpx2.Timeout`의 세부 값을 단일 스칼라(`timeout_ms`)로 축약하므로 `connect` 단계 전용 타임아웃을 별도 제한할 수 없음
+  - `GEMINI_FALLBACK_TOTAL_BUDGET_SECONDS = 45.0`은 다음 모델 진입 판단과 호출별 `timeout` 상한을 정하는 **소프트 시간 예산**으로, 동기 Flask 구조상 1·2차 호출의 소켓 단계(`connect`/`read`/`write`/`pool`) 누적 또는 OS DNS 지연 시 실제 wall-clock 소요 시간이 45초를 초과할 수 있음
+  - 외부 `client`를 직접 주입하는 경우 `Interactions.create()`가 호출별 `retry_config` 재정의를 지원하지 않으므로, Fallback과 함께 사용할 때는 호출자가 `get_gemini_client(..., max_attempts=1)`로 생성한 클라이언트를 전달해야 재시도 중첩을 막을 수 있음
+  - `google-genai==3.0.0`의 `CreateInteractionClientError`는 프로젝트 한도 vs 모델 한도 429를 구조화된 필드로 구분하지 않아 `HTTP 429`는 기본 Fallback 차단(`GEMINI_FALLBACK_ON_RATE_LIMIT=false`)으로 유지
+  - 하단 내비게이션 `'설정'` 탭 비활성 유지
+- **다음 작업에서 진행할 항목:**
+  - 운영/스테이징 환경에서 `GEMINI_FALLBACK_ENABLED=true`, `GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite` 활성화 여부(2027-05-07 종료 예정 고려) 결정, 누적 변경 사항 검토 후 커밋 여부 판단
 
 ### 최근 작업 기록 (2026-11-21): 9단계(Gemini 기본 모델 `gemini-3.5-flash-lite` 변경 및 회귀 검증)
 
@@ -45,16 +256,17 @@
 | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | [app.py](file:///c:/Projects/TaskPilot/app.py)                                                       | Flask 진입점. 페이지 4개(`/`, `/tasks`, `/tasks/new`, `/tasks/<int:task_id>`), 과제·체크리스트 CRUD API(`/api/tasks*`), 공지 분석 API(`POST /api/ai/analyze-notice`) |
 | [db.py](file:///c:/Projects/TaskPilot/db.py)                                                         | SQLite 연결, 테이블 생성(`tasks`, `checklists`), 과제·체크리스트 CRUD와 입력 검증(제목, 상태, `YYYY-MM-DD HH:MM` 마감일, `content`/`is_done`) |
-| [services/gemini_service.py](file:///c:/Projects/TaskPilot/services/gemini_service.py)               | Gemini 공지 분석(기본 모델 `gemini-3.5-flash-lite`). 프롬프트 생성, JSON 스키마, 재시도 설정(`HttpOptions`), 응답 검증, 오류 분류, API 키 마스킹, 안전 진단 로깅 |
-| [scripts/benchmark_models.py](file:///c:/Projects/TaskPilot/scripts/benchmark_models.py)             | 독립 Gemini 모델 호환성·응답 시간·스키마 검증 비교 CLI (기본 3.8-flash/3.5-flash-lite, Gemini 4 opt-in)                |
-| [tests/test_gemini_service.py](file:///c:/Projects/TaskPilot/tests/test_gemini_service.py)           | 가짜 응답(Mock)을 쓰는 Gemini 테스트 16개, CRUD 회귀 테스트 1개, 실제 호출 테스트(`--live`)                             |
-| [tests/test_benchmark_models.py](file:///c:/Projects/TaskPilot/tests/test_benchmark_models.py)       | 모델 비교 도구 선택·과금 안전장치·오류 분류·민감정보 비노출 Mock 테스트 4개                                             |
+| [services/gemini_service.py](file:///c:/Projects/TaskPilot/services/gemini_service.py)               | Gemini 공지 분석(기본 모델 `gemini-3.5-flash-lite`). 프롬프트(10가지 원칙), JSON 스키마, 재시도 설정(`HttpOptions`), 응답 검증, 오류 분류, API 키 마스킹, 안전 진단 로깅 |
+| [scripts/benchmark_models.py](file:///c:/Projects/TaskPilot/scripts/benchmark_models.py)             | 독립 Gemini 모델 호환성·응답 시간·스키마·추출 상세·Usage 토큰 비교 CLI (기본 3.8-flash/3.5-flash-lite, `--models`/`--include-3-6-flash`/`--thinking-level`, Gemini 4 opt-in) |
+| [tests/test_gemini_service.py](file:///c:/Projects/TaskPilot/tests/test_gemini_service.py)           | 가짜 응답(Mock)을 쓰는 Gemini 테스트 22개, CRUD 회귀 테스트 1개, 실제 호출 테스트(`--live`)                             |
+| [tests/test_benchmark_models.py](file:///c:/Projects/TaskPilot/tests/test_benchmark_models.py)       | 모델 비교 도구 선택·3.6-flash·3.1-flash-lite·Thinking 수준·출력/Usage·Dry-run·과금 안전장치 Mock 테스트 11개            |
 | [tests/test_checklist_api.py](file:///c:/Projects/TaskPilot/tests/test_checklist_api.py)             | 체크리스트 DB 단위 테스트 9개 및 Flask API 통합·소속 검증·Cascade·대용량 ID 차단 테스트 5개                            |
 | [tests/test_pages_navigation.py](file:///c:/Projects/TaskPilot/tests/test_pages_navigation.py)       | 페이지 라우트(`/`, `/tasks`, `/tasks/new`, `/tasks/<id>`) 및 하단 내비게이션 탭 활성/비활성 테스트 2개                  |
 | [tests/test_tasks_logic.py](file:///c:/Projects/TaskPilot/tests/test_tasks_logic.py)                 | 전체 과제 JS 검색·상태 필터·정렬·집계·긴급도 순수 로직 및 `/api/tasks` 스키마 호환성 테스트 2개                         |
 | [tests/test_tasks_page_ui.py](file:///c:/Projects/TaskPilot/tests/test_tasks_page_ui.py)             | 전체 과제 UI 로딩/오류/재시도·검색/필터/정렬·빈 상태·모바일 레이아웃·회귀 테스트 4개                                    |
 | [tests/test_task_detail_return_path.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_return_path.py) | 과제 상세 페이지 복귀 경로(`?from=dashboard|tasks`), Open Redirect 차단, 수정·상태 변경 후 복귀 유지 테스트 4개        |
 | [tests/test_dashboard_urgency.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_urgency.py)     | 대시보드 긴급도 통일 표시·기준 일치·회귀·모바일 배지 레이아웃 검증 테스트 2개                                           |
+| [tests/test_task_form_warnings.py](file:///c:/Projects/TaskPilot/tests/test_task_form_warnings.py)   | 과제 등록 폼 AI 경고/필드 안내 분리·중복 제거·복수 과제 강조 패턴·scrollIntoView·등록 흐름 유지 프론트엔드 테스트 3개 |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                                   | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
 | `templates/`                                                                                         | `base.html`(공통 레이아웃, 하단 탭), `index.html`(대시보드), `tasks.html`(전체 과제), `task_form.html`(과제 등록), `task_detail.html`(과제 상세) |
 | `static/js/`                                                                                         | `api.js`(fetch 래퍼·체크리스트 API), `utils.js`(폼 검증, 날짜 분리/표시, 공통 긴급도 판별), `dashboard.js`(목록·긴급도 표시), `tasks.js`(전체 과제 로직·UI 연동), `task_form.js`(등록·AI 분석), `task_detail.js`(상세 조회·수정·상태 변경·삭제·체크리스트·복귀 경로 유지) |
@@ -66,13 +278,14 @@
 - **11/17:** 디자인 시스템과 기본 레이아웃(`20a8a35`), 과제 등록 화면과 대시보드 연동(`855784b`)
 - **11/20 (`a3075a3` ~ 최신 커밋):** Gemini 공지 분석 API 연동(`gemini_service.py`, `tests/test_gemini_service.py`, `app.py`), 프로젝트 인수인계 문서 추가(`f824b74`), Gemini 요청 형식 및 429/503/504/502 오류·재시도 정책(`attempts=2`) 개선.
   - 응답 필드는 `title`, `course_name`, `due_date`(YYYY-MM-DD), `due_time`(HH:MM), `requirements[]`, `uncertain_fields[]` 6개입니다.
-  - 공지 원문은 `<raw_notice>` 태그로 감싸 프롬프트 인젝션을 막고, 시스템 프롬프트에 서울 시각과 9가지 분석 원칙을 넣었습니다.
+  - 공지 원문은 `<raw_notice>` 태그로 감싸 프롬프트 인젝션을 막고, 시스템 프롬프트에 서울 시각과 10가지 분석 원칙을 넣었습니다.
   - 입력은 최대 20,000자이고, 분석 결과는 DB에 자동 저장하지 않습니다.
-- **현재 Git 작업 트리 상태:** 7단계(진단 로깅)·8단계(벤치마크 도구)·9단계(기본 모델 `gemini-3.5-flash-lite` 변경) 작업 내역(`services/gemini_service.py`, `tests/test_gemini_service.py`, `scripts/benchmark_models.py`, `tests/test_benchmark_models.py`, `HANDOFF.md`)이 커밋 전 작업 트리에 반영되어 있습니다.
+- **현재 Git 작업 트리 상태:** `d80d229`(7~9단계 반영 완료) 커밋 이후 10단계 작업 내역(`services/gemini_service.py`, `tests/test_gemini_service.py`, `scripts/benchmark_models.py`, `tests/test_benchmark_models.py`, `static/js/utils.js`, `static/js/task_form.js`, `static/css/pages.css`, `tests/test_task_form_warnings.py`, `HANDOFF.md`)이 커밋 전 작업 트리에 반영되어 있습니다.
 
 ### 3. Gemini API 연동 상태
 
-- **Mock 테스트 16개는 모두 통과합니다.** 정상 분석(`gemini-3.5-flash-lite`), 기본 모델·환경변수 우선순위/폴백, 값이 없는 필드의 null 처리, 입력 검증, 길이 제한, 키 누락 시 503, 429/503/504/502 구분 및 API 키·원본 예외 마스킹, 안전 진단 로깅·오류 분류, 날짜·스키마 검증, SDK 공개 재시도 옵션 호환성을 확인합니다.
+- **Mock 테스트 22개는 모두 통과합니다.** 정상 분석(`gemini-3.5-flash-lite`), 기본 모델·환경변수 우선순위/폴백, 값이 없는 필드의 null 처리, 입력 검증, 길이 제한, 키 누락 시 503, 429/503/504/502 구분 및 API 키·원본 예외 마스킹, 안전 진단 로깅·오류 분류, 날짜·스키마 검증, SDK 공개 재시도 옵션 호환성, 복수 과제 감지 및 제출 제한 프롬프트 규칙, 설정 기반 Fallback 비활성 기본 동작·동일 모델 가드·연결 수립 vs 전송/수신 오류 분리·HTTP 429/`RESOURCE_EXHAUSTED` 원인 체인 분류·Schema 실패 vs HTTP 502 로그 구분·예산 및 외부 `client` 재시도 로깅을 확인합니다.
+- **Fallback 설정 환경변수(저장소 내 `.env.example` 없음, `.env` 미수정 상태):** Fallback을 켜려면 `.env`에 `GEMINI_FALLBACK_ENABLED=true`와 `GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite`를 설정할 수 있으며, 기본값은 비활성(`false`)입니다.
 - **요청 형식 및 재시도/오류 정책 반영 완료:** 최신 공식 문서(2026-05 Interactions API 변경 가이드)에 맞춰 `response_mime_type` 인자를 제거하고 `response_format={"type": "text", "mime_type": "application/json", "schema": NOTICE_ANALYSIS_SCHEMA}`로 변경했으며(`build_response_format()`), `attempts=2` 재시도 제한 및 503/504 예외 분리를 적용했습니다.
 - **실제 API 호출(`--live`) 및 기본 모델 전환:** 이전 `gemini-3.8-flash` 모델에서 503/ReadTimeout 이슈가 확인되었고, 이후 사용자 검증을 거쳐 기본 모델을 `gemini-3.5-flash-lite`로 전환했습니다(`.env`의 `GEMINI_MODEL` 및 `DEFAULT_GEMINI_MODEL` 모두 일치).
 - `.env`에는 `GEMINI_API_KEY`와 `GEMINI_MODEL` 항목이 있습니다. 값은 출력하지 않았습니다.
@@ -83,7 +296,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 49 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 65 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 

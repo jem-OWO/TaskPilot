@@ -80,7 +80,44 @@
     analyzeFeedback.hidden = true;
   }
 
-  function renderAnalyzeFeedback(variant, titleText, items) {
+  function isMultiTaskWarning(text) {
+    var str = typeof text === 'string' ? text : '';
+    if (!str) return false;
+    return /(?:2건|2개|복수|별도\s*과제|두\s*번째\s*과제|추가\s*과제|나머지\s*과제|여러\s*(?:개의\s*)?과제|다수의\s*과제|또\s*다른\s*과제|(?:^|[^\d])(?:[2-9]|[1-9]\d+)\s*(?:개|건)(?:\s*이상)?(?:의)?\s*과제|(?:두|세|네)\s*(?:개|건)(?:\s*이상)?(?:의)?\s*과제)/.test(str);
+  }
+
+  function appendFeedbackGroup(groupClass, badgeClass, badgeText, groupTitle, items, highlightMultiTask) {
+    if (!Array.isArray(items) || items.length === 0) return;
+
+    var group = document.createElement('div');
+    group.className = 'analyze-feedback-group ' + groupClass;
+
+    var titleRow = document.createElement('p');
+    titleRow.className = 'analyze-feedback-group-title';
+
+    var badge = document.createElement('span');
+    badge.className = 'analyze-feedback-badge ' + badgeClass;
+    badge.textContent = badgeText;
+    titleRow.appendChild(badge);
+    titleRow.appendChild(document.createTextNode(' ' + groupTitle));
+    group.appendChild(titleRow);
+
+    var list = document.createElement('ul');
+    list.className = 'analyze-feedback-list';
+    items.forEach(function (itemText) {
+      var li = document.createElement('li');
+      li.textContent = itemText;
+      if (highlightMultiTask && isMultiTaskWarning(itemText)) {
+        li.className = 'analyze-feedback-item-priority';
+      }
+      list.appendChild(li);
+    });
+    group.appendChild(list);
+
+    analyzeFeedback.appendChild(group);
+  }
+
+  function renderAnalyzeFeedback(variant, titleText, itemsOrGroups) {
     if (!analyzeFeedback) return;
     clearAnalyzeFeedback();
     analyzeFeedback.classList.add('alert-' + variant);
@@ -91,18 +128,38 @@
     heading.textContent = titleText;
     analyzeFeedback.appendChild(heading);
 
-    if (Array.isArray(items) && items.length > 0) {
+    if (Array.isArray(itemsOrGroups) && itemsOrGroups.length > 0) {
       var list = document.createElement('ul');
       list.className = 'analyze-feedback-list';
-      items.forEach(function (itemText) {
+      itemsOrGroups.forEach(function (itemText) {
         var li = document.createElement('li');
         li.textContent = itemText;
         list.appendChild(li);
       });
       analyzeFeedback.appendChild(list);
+    } else if (itemsOrGroups && typeof itemsOrGroups === 'object' && !Array.isArray(itemsOrGroups)) {
+      appendFeedbackGroup(
+        'analyze-feedback-group-ai',
+        'analyze-feedback-badge-ai',
+        'AI 확인 필요',
+        '공지 내용 주의·확인 사항',
+        itemsOrGroups.aiWarnings,
+        true
+      );
+      appendFeedbackGroup(
+        'analyze-feedback-group-fields',
+        'analyze-feedback-badge-field',
+        '입력 보완',
+        '자동 입력 누락·형식 안내',
+        itemsOrGroups.fieldNotices,
+        false
+      );
     }
 
     analyzeFeedback.hidden = false;
+    if (variant === 'warning' && typeof analyzeFeedback.scrollIntoView === 'function') {
+      analyzeFeedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
   }
 
   function setSubmitting(value) {
@@ -156,8 +213,11 @@
     if (merged.warnings.length > 0) {
       renderAnalyzeFeedback(
         'warning',
-        'AI 분석 결과를 반영했습니다. 아래 항목을 확인하고 필요 시 수정해 주세요.',
-        merged.warnings
+        'AI 분석 결과를 반영했습니다. 아래 확인 사항을 살펴본 뒤 필요 시 수정해 주세요.',
+        {
+          aiWarnings: merged.aiWarnings,
+          fieldNotices: merged.fieldNotices
+        }
       );
     } else {
       renderAnalyzeFeedback(
