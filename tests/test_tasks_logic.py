@@ -13,6 +13,7 @@ import unittest
 from tests.support import IsolatedDbTestCase, app_module
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+UTILS_JS_PATH = PROJECT_ROOT / "static" / "js" / "utils.js"
 TASKS_JS_PATH = PROJECT_ROOT / "static" / "js" / "tasks.js"
 
 BROWSER_CANDIDATES = (
@@ -29,13 +30,17 @@ def _find_headless_browser() -> Path:
 
 
 def _run_js_suite(tasks_js_source: str, test_script: str, extra_json: str = "null") -> dict:
-    """임시 HTML 파일에서 tasks.js와 검증 스크립트를 실행하고 JSON 결과를 반환합니다."""
+    """임시 HTML 파일에서 utils.js + tasks.js와 검증 스크립트를 실행하고 JSON 결과를 반환합니다."""
     browser = _find_headless_browser()
+    utils_js_source = UTILS_JS_PATH.read_text(encoding="utf-8")
     html_doc = f"""<!DOCTYPE html>
 <html lang="ko">
 <head><meta charset="UTF-8"></head>
 <body>
 <pre id="result"></pre>
+<script>
+{utils_js_source}
+</script>
 <script>
 {tasks_js_source}
 </script>

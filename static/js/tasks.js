@@ -2,7 +2,9 @@
 (function (root) {
   'use strict';
 
-  var DAY_MS = 24 * 60 * 60 * 1000;
+  var sharedUtils = (root.TaskPilot && root.TaskPilot.utils)
+    ? root.TaskPilot.utils
+    : (typeof require === 'function' ? require('./utils.js') : null);
 
   var KNOWN_STATUSES = {
     todo: true,
@@ -34,26 +36,10 @@
 
   /**
    * 마감일 문자열('YYYY-MM-DD HH:MM')을 타임스탬프(ms)로 변환합니다.
-   * null, 빈 문자열, 잘못된 날짜/형식이면 null을 반환하며 예외를 발생시키지 않습니다.
+   * 공통 유틸(TaskPilot.utils.parseDueTimestamp)을 그대로 위임합니다.
    */
   function parseDueTimestamp(dueDate) {
-    if (typeof dueDate !== 'string') return null;
-    var trimmed = dueDate.trim();
-    if (!trimmed) return null;
-
-    var m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?$/.exec(trimmed);
-    if (!m) return null;
-
-    var year = +m[1];
-    var month = +m[2];
-    var day = +m[3];
-    var hour = m[4] !== undefined ? +m[4] : 23;
-    var minute = m[5] !== undefined ? +m[5] : 59;
-
-    if (!isValidCalendarDate(year, month, day) || !isValidClockTime(hour, minute, 0)) {
-      return null;
-    }
-    return new Date(year, month - 1, day, hour, minute, 0, 0).getTime();
+    return sharedUtils ? sharedUtils.parseDueTimestamp(dueDate) : null;
   }
 
   /**
@@ -226,30 +212,10 @@
 
   /**
    * 마감 긴급도를 판별합니다 (브라우저 현재 시각 기준).
-   * - 완료('done') 과제 또는 마감일이 없는(null/빈 값/오류) 과제: null 반환
-   * - 마감 지남(dueTs < now): { kind: 'overdue', label: '마감 지남', badgeClass: 'badge-urgent' }
-   * - 24시간 이내(0 <= dueTs - now <= 24h): { kind: 'soon', label: '마감 임박', badgeClass: 'badge-warning' }
-   * - 그 외 여유 있음: null 반환
+   * 공통 유틸(TaskPilot.utils.getDueUrgency)을 그대로 위임합니다.
    */
   function getDueUrgency(task, now) {
-    if (!task || typeof task !== 'object') return null;
-    if (task.status === 'done') return null;
-
-    var dueTs = parseDueTimestamp(task.due_date);
-    if (dueTs === null) return null;
-
-    var nowMs = now instanceof Date
-      ? now.getTime()
-      : (typeof now === 'number' && Number.isFinite(now) ? now : Date.now());
-    var diff = dueTs - nowMs;
-
-    if (diff < 0) {
-      return { kind: 'overdue', label: '마감 지남', badgeClass: 'badge-urgent' };
-    }
-    if (diff <= DAY_MS) {
-      return { kind: 'soon', label: '마감 임박', badgeClass: 'badge-warning' };
-    }
-    return null;
+    return sharedUtils ? sharedUtils.getDueUrgency(task, now) : null;
   }
 
   /* ── /tasks 화면 UI 컨트롤러 ───────────────────────────── */

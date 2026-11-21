@@ -19,27 +19,30 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
-### 최근 작업 기록 (2026-11-21): 4단계(과제 상세 페이지 복귀 경로 유지)
+### 최근 작업 기록 (2026-11-21): 5단계(대시보드 마감 긴급도 표시 통일)
 
 - **이번 작업에서 구현/수정한 내용:**
-  1. **상세 페이지 진입 경로 기반 SSR 복귀 링크 및 탭 활성화 (`templates/task_detail.html`):**
-     - `request.args.get('from')`를 허용 목록(`'tasks'`인 경우에만 `/tasks`·`'전체 과제로 돌아가기'`·`active_tab = 'tasks'`, 그 외 모든 값은 `/`·`'대시보드로 돌아가기'`·`active_tab = 'dashboard'`)으로 안전하게 매핑하고 상단/하단 뒤로 가기 링크(`#detail-back-top`, `#detail-back-bottom`, `data-back-link`)에 적용했습니다.
-  2. **클라이언트 복귀 경로 화이트리스트 해석 및 유지 (`static/js/task_detail.js`):**
-     - `resolveReturnTarget(searchString)`을 추가해 `RETURN_TARGETS`(`dashboard` / `tasks`)에 `hasOwnProperty`로 일치하는 값만 허용하고 누락·오류·외부 URL(`https://`, `//`, `javascript:` 등) 입력 시 항상 `'/'`로 폴백해 Open Redirect를 차단했습니다.
-     - 초기 로드, 404/오류 상태 복귀 링크, 수정 저장(`renderTask`), 상태 변경(`handleStatusChange`), 삭제 후 이동(`handleDeleteConfirm`) 전반에서 동일한 복귀 경로를 유지합니다.
-  3. **복귀 경로·보안·회귀 테스트 추가 (`tests/test_task_detail_return_path.py`):**
-     - `from=tasks`/`from=dashboard`/누락/잘못된 값/외부 URL 차단, 수정·상태 변경 후 복귀 경로 유지, 404 폴백, 체크리스트·전체 과제 링크(`?from=tasks`) 회귀를 검증하는 4개 테스트를 추가했습니다.
+  1. **마감 긴급도 공통 함수 추출 (`static/js/utils.js`, `static/js/tasks.js`):**
+     - `parseDueTimestamp(dueDate)`와 `getDueUrgency(task, now)`를 `utils.js`(`TaskPilot.utils`)로 통합하고 `tasks.js`는 공통 유틸 함수를 위임하도록 정리해 중복 로직을 제거했습니다. (`tasks.js`의 검색·필터·정렬·집계 로직은 그대로 유지)
+  2. **대시보드 과제 카드 긴급도 표시 통일 (`static/js/dashboard.js`, `static/css/pages.css`):**
+     - `dashboard.js`의 `renderCard()`에 `utils.getDueUrgency(task)`를 연결해 전체 과제 화면과 동일한 기준/배지/색상(`마감 지남` `.badge-urgent` + `.is-overdue`, 24시간 이내 `마감 임박` `.badge-warning`, 24시간 초과·완료·마감 없음/잘못된 날짜는 배지 미표시)을 적용했습니다.
+     - 카드 링크(`/tasks/<id>`), 정렬 순서, 상태 배지(`.task-badges` 내 공존), `textContent` XSS 방지는 기존대로 유지하고 `.task-badges`에 `max-width: 100%` 안전장치를 보완했습니다.
+  3. **대시보드 긴급도·모바일 레이아웃·동일 기준 테스트 추가 (`tests/test_dashboard_urgency.py`, `tests/test_tasks_logic.py`):**
+     - 지연/임박/24시간 초과/완료/마감 없음·오류 날짜, 기존 카드 동작 회귀, `utils.getDueUrgency`와 `tasks.getDueUrgency` 결과 일치, 모바일 폭(360px 프레임) 배지 비겹침·가로 넘침 없음을 검증하는 테스트 2건을 추가했습니다.
 - **변경된 파일과 역할:**
-  - `templates/task_detail.html`: `request.args.get('from')` 화이트리스트 기반 `back_url`/`back_label`/`active_tab` 및 `data-back-link` 속성 추가
-  - `static/js/task_detail.js`: `resolveReturnTarget()`, `syncReturnLinks()` 적용 및 수정·상태 변경·삭제·오류 화면 복귀 경로 일관화
-  - `tests/test_task_detail_return_path.py` (신규): 상세 페이지 복귀 경로 SSR/JS/보안/회귀 통합 테스트 4건
+  - `static/js/utils.js`: `parseDueTimestamp()`, `getDueUrgency()` 공통 유틸 함수 추가
+  - `static/js/tasks.js`: `utils.js` 공통 `parseDueTimestamp`/`getDueUrgency` 위임으로 중복 제거
+  - `static/js/dashboard.js`: `renderCard()`에 긴급도 배지(`.task-badges`) 및 `.is-overdue` 표시 추가
+  - `static/css/pages.css`: `.task-badges` `max-width: 100%` 보완
+  - `tests/test_tasks_logic.py`: `utils.js` 선로드 후 `tasks.js` 단위 테스트 실행
+  - `tests/test_dashboard_urgency.py` (신규): 대시보드 긴급도 기준 일치·회귀·모바일 레이아웃 검증 테스트 2건
 - **실행한 테스트와 결과:**
-  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **40개 모두 통과(`OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **42개 모두 통과(`OK`)**
 - **현재 확인된 문제와 미해결 사항:**
   - 하단 내비게이션의 `'설정'` 탭은 추후 작업으로 분리되어 비활성 상태 유지
   - 실제 Gemini API 호출(`--live`)은 Google 서버 측 `gemini-3.8-flash` 과부하 완화 시점에 확인 필요
 - **다음 작업에서 진행할 항목:**
-  - 설정 화면 구현, 대시보드 긴급도 표시 연동 검토, 또는 현재 변경 사항 커밋 정리
+  - 설정 화면 구현, 또는 현재 변경 사항 커밋 정리
 
 ### 1. 프로젝트 구조와 각 파일의 역할
 
@@ -54,9 +57,10 @@
 | [tests/test_tasks_logic.py](file:///c:/Projects/TaskPilot/tests/test_tasks_logic.py)                 | 전체 과제 JS 검색·상태 필터·정렬·집계·긴급도 순수 로직 및 `/api/tasks` 스키마 호환성 테스트 2개                         |
 | [tests/test_tasks_page_ui.py](file:///c:/Projects/TaskPilot/tests/test_tasks_page_ui.py)             | 전체 과제 UI 로딩/오류/재시도·검색/필터/정렬·빈 상태·모바일 레이아웃·회귀 테스트 4개                                    |
 | [tests/test_task_detail_return_path.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_return_path.py) | 과제 상세 페이지 복귀 경로(`?from=dashboard|tasks`), Open Redirect 차단, 수정·상태 변경 후 복귀 유지 테스트 4개        |
+| [tests/test_dashboard_urgency.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_urgency.py)     | 대시보드 긴급도 통일 표시·기준 일치·회귀·모바일 배지 레이아웃 검증 테스트 2개                                           |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                                   | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
 | `templates/`                                                                                         | `base.html`(공통 레이아웃, 하단 탭), `index.html`(대시보드), `tasks.html`(전체 과제), `task_form.html`(과제 등록), `task_detail.html`(과제 상세) |
-| `static/js/`                                                                                         | `api.js`(fetch 래퍼·체크리스트 API), `utils.js`(폼 검증, 날짜 분리/표시), `dashboard.js`(목록 표시), `tasks.js`(전체 과제 로직·UI 연동), `task_form.js`(등록·AI 분석), `task_detail.js`(상세 조회·수정·상태 변경·삭제·체크리스트·복귀 경로 유지) |
+| `static/js/`                                                                                         | `api.js`(fetch 래퍼·체크리스트 API), `utils.js`(폼 검증, 날짜 분리/표시, 공통 긴급도 판별), `dashboard.js`(목록·긴급도 표시), `tasks.js`(전체 과제 로직·UI 연동), `task_form.js`(등록·AI 분석), `task_detail.js`(상세 조회·수정·상태 변경·삭제·체크리스트·복귀 경로 유지) |
 | `static/css/`                                                                                        | `tokens.css`(디자인 토큰), `layout.css`, `components.css`, `pages.css`                                                  |
 
 ### 2. 최근 변경 내역
@@ -67,7 +71,7 @@
   - 응답 필드는 `title`, `course_name`, `due_date`(YYYY-MM-DD), `due_time`(HH:MM), `requirements[]`, `uncertain_fields[]` 6개입니다.
   - 공지 원문은 `<raw_notice>` 태그로 감싸 프롬프트 인젝션을 막고, 시스템 프롬프트에 서울 시각과 9가지 분석 원칙을 넣었습니다.
   - 입력은 최대 20,000자이고, 분석 결과는 DB에 자동 저장하지 않습니다.
-- **현재 Git 작업 트리 상태:** 4단계(`templates/task_detail.html`, `static/js/task_detail.js`, `tests/test_task_detail_return_path.py`, `HANDOFF.md`) 변경 사항이 커밋 전 작업 트리에 반영되어 있습니다.
+- **현재 Git 작업 트리 상태:** 5단계(`static/js/utils.js`, `static/js/tasks.js`, `static/js/dashboard.js`, `static/css/pages.css`, `tests/test_tasks_logic.py`, `tests/test_dashboard_urgency.py`, `HANDOFF.md`) 변경 사항이 커밋 전 작업 트리에 반영되어 있습니다.
 
 ### 3. Gemini API 연동 상태
 
@@ -82,7 +86,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 40 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 42 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 

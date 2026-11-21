@@ -196,6 +196,63 @@
     };
   }
 
+  var DAY_MS = 24 * 60 * 60 * 1000;
+
+  /**
+   * 마감일 문자열('YYYY-MM-DD HH:MM' 또는 'YYYY-MM-DD')을 타임스탬프(ms)로 변환합니다.
+   * null, 빈 문자열, 잘못된 날짜/형식이면 null을 반환하며 예외를 발생시키지 않습니다.
+   */
+  function parseDueTimestamp(dueDate) {
+    if (typeof dueDate !== 'string') return null;
+    var trimmed = dueDate.trim();
+    if (!trimmed) return null;
+
+    var m = /^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?$/.exec(trimmed);
+    if (!m) return null;
+    if (!isValidDate(m[1])) return null;
+    if (m[2] !== undefined && !isValidTime(m[2])) return null;
+
+    var dateParts = m[1].split('-');
+    var timeParts = m[2] ? m[2].split(':') : ['23', '59'];
+    return new Date(
+      +dateParts[0],
+      +dateParts[1] - 1,
+      +dateParts[2],
+      +timeParts[0],
+      +timeParts[1],
+      0,
+      0
+    ).getTime();
+  }
+
+  /**
+   * 마감 긴급도를 판별합니다 (브라우저 현재 시각 기준).
+   * - 완료('done') 과제 또는 마감일이 없거나 잘못된 과제: null 반환
+   * - 마감 지남(dueTs < now): { kind: 'overdue', label: '마감 지남', badgeClass: 'badge-urgent' }
+   * - 24시간 이내(0 <= dueTs - now <= 24h): { kind: 'soon', label: '마감 임박', badgeClass: 'badge-warning' }
+   * - 그 외 여유 있음(24시간 초과): null 반환
+   */
+  function getDueUrgency(task, now) {
+    if (!task || typeof task !== 'object') return null;
+    if (task.status === 'done') return null;
+
+    var dueTs = parseDueTimestamp(task.due_date);
+    if (dueTs === null) return null;
+
+    var nowMs = now instanceof Date
+      ? now.getTime()
+      : (typeof now === 'number' && Number.isFinite(now) ? now : Date.now());
+    var diff = dueTs - nowMs;
+
+    if (diff < 0) {
+      return { kind: 'overdue', label: '마감 지남', badgeClass: 'badge-urgent' };
+    }
+    if (diff <= DAY_MS) {
+      return { kind: 'soon', label: '마감 임박', badgeClass: 'badge-warning' };
+    }
+    return null;
+  }
+
   var utils = {
     TITLE_MAX: TITLE_MAX,
     NOTICE_MAX: NOTICE_MAX,
@@ -207,7 +264,9 @@
     validateNoticeInput: validateNoticeInput,
     mergeNoticeAnalysis: mergeNoticeAnalysis,
     splitDueDate: splitDueDate,
-    formatDue: formatDue
+    formatDue: formatDue,
+    parseDueTimestamp: parseDueTimestamp,
+    getDueUrgency: getDueUrgency
   };
 
   if (typeof module !== 'undefined' && module.exports) {

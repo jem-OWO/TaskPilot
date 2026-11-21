@@ -22,22 +22,38 @@
 
   function renderCard(task) {
     var meta = utils.statusMeta(task.status);
+    var urgency = utils.getDueUrgency(task);
     var item = make('li');
     var hasValidId = task && task.id !== undefined && task.id !== null && String(task.id).trim() !== '';
+    var cardClass = hasValidId ? 'task-item card card-interactive' : 'task-item card';
+    if (urgency && urgency.kind === 'overdue') {
+      cardClass += ' is-overdue';
+    } else if (urgency && urgency.kind === 'soon') {
+      cardClass += ' is-due-soon';
+    }
     var card = hasValidId
-      ? make('a', 'task-item card card-interactive')
-      : make('div', 'task-item card');
+      ? make('a', cardClass)
+      : make('div', cardClass);
     if (hasValidId) {
       card.href = '/tasks/' + encodeURIComponent(String(task.id).trim());
     }
 
     var head = make('div', 'task-head');
     head.appendChild(make('span', 'task-course', task.course_name || '과목 미지정'));
-    head.appendChild(make('span', 'badge ' + meta.badge, meta.label));
+
+    var badges = make('div', 'task-badges');
+    if (urgency) {
+      var urgencyBadge = make('span', 'badge ' + urgency.badgeClass, urgency.label);
+      urgencyBadge.setAttribute('data-urgency-badge', urgency.kind);
+      badges.appendChild(urgencyBadge);
+    }
+    badges.appendChild(make('span', 'badge ' + meta.badge, meta.label));
+    head.appendChild(badges);
     card.appendChild(head);
 
     card.appendChild(make('h3', 'task-title', task.title));
-    card.appendChild(make('p', 'task-due', '마감 ' + utils.formatDue(task.due_date)));
+    var dueClass = urgency && urgency.kind === 'overdue' ? 'task-due is-overdue' : 'task-due';
+    card.appendChild(make('p', dueClass, '마감 ' + utils.formatDue(task.due_date)));
     item.appendChild(card);
     return item;
   }
