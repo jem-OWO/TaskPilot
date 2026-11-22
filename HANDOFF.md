@@ -19,6 +19,44 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 11단계-4차(과제 상세 페이지 통합 검증)
+
+- **이번 작업에서 구현하거나 수정한 내용**
+  - 과제 상세 페이지(`/tasks/<id>`)의 수정, 상태 변경, 체크리스트, 삭제 기능을 하나의 연속된 사용자 흐름으로 통합 검증하고, 실제 Flask 앱([app.py](file:///c:/Projects/TaskPilot/app.py)), 격리된 임시 SQLite DB([db.py](file:///c:/Projects/TaskPilot/db.py)), Headless Chrome을 결합한 통합 E2E 테스트 파일 [tests/test_task_detail_e2e.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_e2e.py)를 추가했습니다(운영 코드 변경 없음).
+  - **14단계 통합 사용자 흐름 및 DB 무결성 검증**:
+    1. 과제 목록(`/tasks`)에서 `?from=tasks` 링크로 상세 페이지(`/tasks/<id>?from=tasks`) 진입 및 복귀 경로(`/tasks`) 확인
+    2. 과제 상태를 `todo` → `in_progress`로 변경
+    3. 체크리스트 항목 추가(`POST /api/tasks/<id>/checklists`)
+    4. 체크리스트 완료 상태 전환(`PUT /api/checklists/<id>`, `is_done=True`, 진행률 `1/1 완료 (100%)`)
+    5. 수정 모드 전환 후 과제 제목(`title`)과 과목명(`course_name`) 입력
+    6. 마감 날짜·시간(`due_date`) 및 요구사항(`requirements`, 줄바꿈 구분) 수정 후 저장(`PUT /api/tasks/<id>`)
+    7. 상세 보기 화면에 수정된 제목·과목명·마감일·요구사항이 즉시 반영됨을 확인
+    8. 페이지 새로고침 후 수정된 필드, 상태(`in_progress`), 원본 공지(`raw_notice`), 체크리스트 항목·완료 상태, `?from=tasks` 복귀 경로가 모두 DB 및 화면에 유지됨을 확인
+    9. 과제 상태를 `in_progress` → `done`으로 변경
+    10. 삭제 확인 모달 열기
+    11. 삭제 취소 후 모달이 닫히고 과제 및 연결된 체크리스트가 DB에 그대로 보존됨을 확인
+    12. 다시 삭제 모달을 열고 삭제 확정(`DELETE /api/tasks/<id>`)
+    13. 진입 경로(`?from=tasks`)에 따라 `/tasks`로 이동 대상이 결정됨을 확인(기본 진입 시 `/` 이동 확인 포함)
+    14. 삭제된 과제와 연결된 체크리스트가 `ON DELETE CASCADE`로 함께 제거되고(`GET /api/tasks/<id>` → `404`), 다른 과제 및 그 체크리스트는 영향받지 않음을 확인
+  - **기능 간 충돌·상호 잠금(`syncControlLocks`) 및 오류 복구 검증**:
+    - 수정 모드 중 상태 변경 및 수정 저장 요청(`isSaving=true`) 중 상태 버튼·삭제 버튼·취소 버튼 비활성화 확인
+    - 상태 변경 요청(`isUpdatingStatus=true`) 중 수정 버튼·삭제 버튼·상태 버튼 비활성화 확인
+    - 삭제 요청(`isDeleting=true`) 중 모달 취소·확인·본문 수정·상태 버튼 비활성화 확인
+    - 체크리스트 생성 요청(`isCreatingChecklist=true`) 중에는 체크리스트 입력 폼만 잠기고 과제 수정·상태 변경은 독립적으로 동작함을 확인
+    - 상태 변경·수정 저장·삭제 API 오류(`500`) 발생 후 잠금이 정상 해제되어 다른 기능과 재시도가 정상 동작함을 확인
+  - **반응형 UI 통합 검증**:
+    - 실제 CSS 4종([tokens.css](file:///c:/Projects/TaskPilot/static/css/tokens.css), [layout.css](file:///c:/Projects/TaskPilot/static/css/layout.css), [components.css](file:///c:/Projects/TaskPilot/static/css/components.css), [pages.css](file:///c:/Projects/TaskPilot/static/css/pages.css))을 적용한 Headless Chrome 환경에서 데스크톱(`1440×900`), 태블릿(`768×1024`), 모바일(`390×844`) 3개 해상도 모두 보기 모드·수정 모드(오류 배너)·삭제 확인 모달 상태에서 가로 스크롤 넘침(`scrollWidth <= clientWidth`)이 없음을 확인했습니다.
+- **변경된 파일과 각 파일의 역할**
+  - [tests/test_task_detail_e2e.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_e2e.py): 과제 상세 페이지 14단계 통합 사용자 흐름·DB 무결성·기능 간 충돌 및 오류 복구·3종 해상도(1440/768/390px) 반응형 UI 통합 E2E 테스트 3개 추가
+  - [HANDOFF.md](file:///c:/Projects/TaskPilot/HANDOFF.md): 11단계-4차 통합 검증 결과 및 테스트 현황 기록
+- **실행한 테스트와 통과·실패 결과**
+  - `.venv\Scripts\python.exe -m unittest tests.test_task_detail_e2e -v` → **3개 테스트 모두 통과 (`OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **전체 80개 테스트 모두 통과 (`OK`)**
+- **현재 확인된 문제와 미해결 사항**
+  - 과제 상세 페이지의 수정·상태 변경·체크리스트·삭제 통합 흐름 및 반응형 UI에서 확인된 기능 충돌이나 회귀 문제는 없습니다.
+- **다음 작업에서 진행할 항목**
+  - 사용자 요청 시 11단계 변경 사항 커밋 또는 대시보드·전체 과제 목록 등 다음 단계 기능 확장 및 개선 진행
+
 ### 최근 작업 기록 (2026-11-22): 11단계-3차(과제 삭제 기능 검증 및 테스트 보강)
 
 - **이번 작업에서 구현하거나 수정한 내용:**
@@ -302,6 +340,7 @@
 | [tests/test_tasks_logic.py](file:///c:/Projects/TaskPilot/tests/test_tasks_logic.py)                 | 전체 과제 JS 검색·상태 필터·정렬·집계·긴급도 순수 로직 및 `/api/tasks` 스키마 호환성 테스트 2개                         |
 | [tests/test_tasks_page_ui.py](file:///c:/Projects/TaskPilot/tests/test_tasks_page_ui.py)             | 전체 과제 UI 로딩/오류/재시도·검색/필터/정렬·빈 상태·모바일 레이아웃·회귀 테스트 4개                                    |
 | [tests/test_task_detail_delete.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_delete.py)     | 과제 상세 삭제 확인 모달·Cascade 무결성·오류 재시도·잠금·1440/390px 모달 UI 테스트 4개                               |
+| [tests/test_task_detail_e2e.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_e2e.py)           | 과제 상세 페이지 14단계 통합 사용자 흐름·DB 무결성·기능 간 충돌·1440/768/390px 반응형 통합 E2E 테스트 3개            |
 | [tests/test_task_detail_edit.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_edit.py)         | 과제 상세 수정 모드 진입·취소·4필드 부분 저장·유효성·중복 방지·오류 복구·XSS·1440/390px 레이아웃 테스트 4개         |
 | [tests/test_task_detail_status.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_status.py)     | 과제 상세 3종 상태 전환·DB 영속성·오류 복구·중복 차단·상호 잠금·1440/390px 상태 UI 테스트 4개                       |
 | [tests/test_task_detail_return_path.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_return_path.py) | 과제 상세 페이지 복귀 경로(`?from=dashboard|tasks`), Open Redirect 차단, 수정·상태 변경 후 복귀 유지 테스트 4개        |
@@ -336,7 +375,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 77 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 80 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 
