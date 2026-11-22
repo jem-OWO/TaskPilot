@@ -35,6 +35,11 @@ DEFAULT_LIVE_DELAY_SECONDS = 1.0
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+TITLE_PREFIX_LABEL_RE = re.compile(
+    r"^(?:과제|실습|숙제|hw|lab|project|assignment)\s*(?:#?\d+|[a-z])?\s*[:\-]\s*$"
+)
+SAFE_TITLE_SUFFIXES: tuple[str, ...] = ("문제", "과제")
+CONFLICT_CLAUSE_RE = re.compile(r"모순|상충|충돌|서로\s*다르|일치하지\s*않")
 MULTI_TASK_WARNING_RE = re.compile(
     r"(?:2건|2개|복수|별도\s*과제|두\s*번째\s*과제|추가\s*과제|나머지\s*과제|"
     r"여러\s*(?:개의\s*)?과제|다수의\s*과제|또\s*다른\s*과제|"
@@ -210,8 +215,29 @@ def _evaluate_title(expected: Mapping[str, Any], actual_title: Optional[str]) ->
     exp_norm = _norm(exp_title)
     if not title_norm:
         return {"status": "fail", "reason": "추출된 과제 제목이 비어 있습니다."}
+
+    forbidden_kws = [str(kw).lower() for kw in expected.get("forbidden_requirement_keywords") or [] if str(kw).strip()]
+    for bad_kw in forbidden_kws:
+        if bad_kw in title_norm:
+            return {
+                "status": "fail",
+                "reason": f"기대 제목({exp_title!r}) 외 타 과제/비대상 키워드({bad_kw!r})가 제목에 포함되었습니다({actual_title!r}).",
+            }
+
     if title_norm == exp_norm:
         return {"status": "pass", "reason": "기대 제목과 정확히 일치합니다."}
+
+    if exp_norm and exp_norm in title_norm:
+        idx = title_norm.find(exp_norm)
+        prefix = title_norm[:idx].strip()
+        suffix = title_norm[idx + len(exp_norm) :].strip()
+        prefix_ok = (not prefix) or bool(TITLE_PREFIX_LABEL_RE.match(prefix))
+        suffix_ok = (not suffix) or (suffix in SAFE_TITLE_SUFFIXES)
+        if prefix_ok and suffix_ok:
+            return {
+                "status": "pass",
+                "reason": f"핵심 제목({exp_title!r})과 자연스러운 부가 표기({actual_title!r})가 일치합니다.",
+            }
 
     keywords = [str(kw).lower() for kw in expected.get("title_keywords") or [] if str(kw).strip()]
     if keywords and all(kw in title_norm for kw in keywords):
@@ -244,13 +270,42 @@ def _evaluate_course_name(expected: Mapping[str, Any], actual_course: Optional[s
     }
 
 
+def _select_minimal_split_cover(
+    reqs_lower: Sequence[str],
+    kws: Sequence[str],
+    available_indices: Sequence[int],
+) -> Optional[list[int]]:
+    """미소비 요구사항 항목들 중 기대 키워드 전체를 덮는 최소 집합을 찾습니다."""
+    uncovered = set(kws)
+    picked: list[int] = []
+    pool = list(available_indices)
+
+    while uncovered:
+        best_idx: Optional[int] = None
+        best_covered: set[str] = set()
+        for idx in pool:
+            if idx in picked:
+                continue
+            hit = {kw for kw in uncovered if kw in reqs_lower[idx]}
+            if len(hit) > len(best_covered):
+                best_idx = idx
+                best_covered = hit
+        if best_idx is None or not best_covered:
+            return None
+        picked.append(best_idx)
+        uncovered -= best_covered
+    return picked
+
+
 def _evaluate_requirements(
     expected: Mapping[str, Any],
     actual_reqs: Sequence[str],
+    actual_uncertains: Sequence[str] = (),
 ) -> dict[str, Any]:
     clauses = list(expected.get("requirement_clauses") or [])
     forbidden_kws = [str(kw).lower() for kw in expected.get("forbidden_requirement_keywords") or []]
     reqs_lower = [_norm(item) for item in actual_reqs if _norm(item)]
+    uncertain_lower = [_norm(item) for item in actual_uncertains if _norm(item)]
     joined_reqs = "\n".join(reqs_lower)
 
     for bad_kw in forbidden_kws:
@@ -260,21 +315,72 @@ def _evaluate_requirements(
                 "reason": f"금지/비대상 키워드({bad_kw!r})가 요구사항에 포함되었습니다.",
             }
 
-    missing_clauses: list[str] = []
-    matched_req_indices: set[int] = set()
-    for clause in clauses:
-        kws = [str(k).lower() for k in clause.get("keywords") or [] if str(k).strip()]
-        found = False
-        for idx, req_text in enumerate(reqs_lower):
+    clause_kws_list: list[list[str]] = [
+        [str(k).lower() for k in clause.get("keywords") or [] if str(k).strip()]
+        for clause in clauses
+    ]
+    consumed_indices: set[int] = set()
+    satisfied: dict[int, bool] = {}
+
+    # 1단계: 단일 추출 항목이 기대 clause 하나를 온전히 충족하는 1:1 매칭 우선 소비
+    for c_idx, kws in enumerate(clause_kws_list):
+        if not kws:
+            satisfied[c_idx] = True
+            continue
+        for r_idx, req_text in enumerate(reqs_lower):
+            if r_idx in consumed_indices:
+                continue
             if all(kw in req_text for kw in kws):
-                found = True
-                matched_req_indices.add(idx)
+                consumed_indices.add(r_idx)
+                satisfied[c_idx] = True
                 break
-        if not found:
-            if kws and all(kw in joined_reqs for kw in kws):
-                found = True
-            else:
-                missing_clauses.append(str(clause.get("label") or kws))
+
+    # 2단계: 하나의 기대 clause가 여러 미소비 추출 항목으로 분리된 경우 최소 커버 추적
+    for c_idx, kws in enumerate(clause_kws_list):
+        if satisfied.get(c_idx):
+            continue
+        available = [i for i in range(len(reqs_lower)) if i not in consumed_indices]
+        picked = _select_minimal_split_cover(reqs_lower, kws, available)
+        if picked is not None:
+            consumed_indices.update(picked)
+            satisfied[c_idx] = True
+
+    # 3단계: 상충 조건이 requirements + uncertain_fields에 나뉘어 보존·경고된 경우 및 모호 매칭 검사
+    missing_clauses: list[str] = []
+    ambiguous_clauses: list[str] = []
+    warning_kws = [str(kw).lower() for kw in expected.get("warning_keywords") or [] if str(kw).strip()]
+    has_conflict_warning_expected = any(k in ("모순", "상충", "충돌") for k in warning_kws)
+
+    for c_idx, clause in enumerate(clauses):
+        if satisfied.get(c_idx):
+            continue
+        kws = clause_kws_list[c_idx]
+        label = str(clause.get("label") or kws)
+        is_conflict_clause = bool(expected.get("requires_warning")) and (
+            bool(CONFLICT_CLAUSE_RE.search(label)) or has_conflict_warning_expected
+        )
+        if is_conflict_clause:
+            conflict_warning_covers_all = any(
+                CONFLICT_CLAUSE_RE.search(u) and all(kw in u for kw in kws)
+                for u in uncertain_lower
+            )
+            if conflict_warning_covers_all:
+                for r_idx, req_text in enumerate(reqs_lower):
+                    if r_idx not in consumed_indices and any(kw in req_text for kw in kws):
+                        consumed_indices.add(r_idx)
+                satisfied[c_idx] = True
+                continue
+
+        # 미소비 항목이 일부 기여했으나(예: 동의어) 키워드가 타 소비 항목과 겹친 경우는 pass 대신 사람 검토
+        has_unconsumed_partial = any(
+            any(kw in reqs_lower[r_idx] for kw in kws)
+            for r_idx in range(len(reqs_lower))
+            if r_idx not in consumed_indices
+        )
+        if has_unconsumed_partial and kws and all(kw in joined_reqs for kw in kws):
+            ambiguous_clauses.append(label)
+        else:
+            missing_clauses.append(label)
 
     if missing_clauses:
         return {
@@ -283,8 +389,13 @@ def _evaluate_requirements(
         }
 
     unmatched_extra = [
-        actual_reqs[idx] for idx in range(len(reqs_lower)) if idx not in matched_req_indices
+        actual_reqs[idx] for idx in range(len(reqs_lower)) if idx not in consumed_indices
     ]
+    if ambiguous_clauses:
+        return {
+            "status": "needs_human_review",
+            "reason": f"요구사항 대응 관계 불명확({', '.join(ambiguous_clauses)})으로 사람 검토 필요.",
+        }
     if unmatched_extra:
         return {
             "status": "needs_human_review",
@@ -518,7 +629,11 @@ def evaluate_benchmark_record(
                 else f"마감 시간 불일치(actual={bench_rec.get('due_time')!r}, expected={expected.get('due_time')!r})."
             ),
         },
-        "requirements_completeness": _evaluate_requirements(expected, bench_rec.get("requirements") or []),
+        "requirements_completeness": _evaluate_requirements(
+            expected,
+            bench_rec.get("requirements") or [],
+            uncertains,
+        ),
         "multi_task_detection": multi_res,
         "cross_task_mixing": cross_res,
         "warning_appropriateness": warn_res,

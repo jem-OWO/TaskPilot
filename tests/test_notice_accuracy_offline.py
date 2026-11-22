@@ -187,6 +187,168 @@ class NoticeAccuracyOfflineTest(unittest.TestCase):
         self.assertIn("title_extraction", res["human_review_items"])
         self.assertIn("requirements_completeness", res["human_review_items"])
 
+    def test_05_split_requirements_conflict_fields_and_natural_title_improvements(self) -> None:
+        """13-3F: 분리 추출 요구사항·상충 조건 분리 기록·자연스러운 제목 부가 표현 개선 및 오판 방지 검증."""
+        dataset = eval_tool.load_dataset()
+        by_id = {c["test_id"]: c for c in dataset["cases"]}
+        baseline = eval_tool.load_mock_responses()
+
+        with patch.object(gemini_service, "get_gemini_client") as mock_get_client:
+            # 1) 요구사항 한 개가 여러 줄로 분리되어도 의미적으로 충족되는 경우 (CASE-12·CASE-14 실제 응답 구조)
+            case12_split = {
+                **baseline["CASE-12"],
+                "requirements": [
+                    "보고서는 PDF로 작성",
+                    "패킷 필터 스크립트는 .py 파일로 작성",
+                    "보고서와 스크립트를 하나의 ZIP으로 묶어 제출",
+                    "마감 후 지각 제출 시 1일당 20% 감점",
+                    "마감 48시간 이후에는 추가 접수 불가",
+                    "타인 코드 및 보고서 도용 적발 시 해당 과제 0점 처리",
+                ],
+            }
+            r_c12 = eval_tool.evaluate_case(by_id["CASE-12"], case12_split)
+            self.assertEqual(r_c12["dimensions"]["requirements_completeness"]["status"], "pass")
+            self.assertEqual(r_c12["overall_status"], "pass")
+
+            case14_split = {
+                **baseline["CASE-14"],
+                "requirements": ["PDF 파일로 제출", "LMS에 제출"],
+            }
+            r_c14 = eval_tool.evaluate_case(by_id["CASE-14"], case14_split)
+            self.assertEqual(r_c14["dimensions"]["requirements_completeness"]["status"], "pass")
+            self.assertEqual(r_c14["overall_status"], "pass")
+
+            # 2) 실제 요구사항 일부 누락 시 실패
+            case12_missing = {
+                **baseline["CASE-12"],
+                "requirements": [
+                    "보고서는 PDF로 작성",
+                    "패킷 필터 스크립트는 .py 파일로 작성",
+                    "보고서와 스크립트를 하나의 ZIP으로 묶어 제출",
+                    "마감 후 지각 제출 시 1일당 20% 감점",
+                    "타인 코드 및 보고서 도용 적발 시 해당 과제 0점 처리",
+                ],
+            }
+            r_c12_miss = eval_tool.evaluate_case(by_id["CASE-12"], case12_missing)
+            self.assertEqual(r_c12_miss["dimensions"]["requirements_completeness"]["status"], "fail")
+
+            # 3) 무관한 요구사항 추가 및 동일 항목 중복 추출 시 사람 검토(needs_human_review), 중복 소비 시 fail
+            case14_extra = {
+                **baseline["CASE-14"],
+                "requirements": ["PDF 파일로 제출", "LMS에 제출", "사전 퀴즈 응시 권장"],
+            }
+            r_c14_extra = eval_tool.evaluate_case(by_id["CASE-14"], case14_extra)
+            self.assertEqual(r_c14_extra["dimensions"]["requirements_completeness"]["status"], "needs_human_review")
+
+            case14_dup = {
+                **baseline["CASE-14"],
+                "requirements": ["PDF 파일로 제출", "PDF 파일로 제출", "LMS에 제출"],
+            }
+            r_c14_dup = eval_tool.evaluate_case(by_id["CASE-14"], case14_dup)
+            self.assertEqual(r_c14_dup["dimensions"]["requirements_completeness"]["status"], "needs_human_review")
+
+            # 여러 기대 clause가 동일 추출 항목 1개를 중복 소비하려 할 때는 통과·인정 금지(fail)
+            single_merged_for_two = {
+                **baseline["CASE-18"],
+                "requirements": ["Java 소스코드(.java) 제출"],
+            }
+            r_c18_single = eval_tool.evaluate_case(by_id["CASE-18"], single_merged_for_two)
+            self.assertEqual(r_c18_single["dimensions"]["requirements_completeness"]["status"], "fail")
+
+            dup_clause_case = copy.deepcopy(by_id["CASE-14"])
+            dup_clause_case["expected"]["requirement_clauses"] = [
+                {"label": "PDF 제출", "keywords": ["pdf"]},
+                {"label": "PDF 보고서", "keywords": ["pdf"]},
+            ]
+            r_dup_consume = eval_tool.evaluate_case(
+                dup_clause_case,
+                {**baseline["CASE-14"], "requirements": ["PDF 보고서 제출"]},
+            )
+            self.assertEqual(r_dup_consume["dimensions"]["requirements_completeness"]["status"], "fail")
+
+            # 4) CASE-15 상충 조건 양쪽이 uncertain_fields에 보존된 경우 -> pass (경고는 기존 사람검토)
+            case15_split = {
+                **baseline["CASE-15"],
+                "requirements": ["HWPX 파일만 허용"],
+                "uncertain_fields": [
+                    "제목의 마감 안내(12월 3일 18:00)와 본문의 최종 마감 안내(2026년 12월 5일 23:59)가 상충합니다.",
+                    "상단 요약의 PDF 단일 파일 제출과 세부 안내의 HWPX 파일 허용 조건이 상충하여 조교에게 재확인이 필요합니다.",
+                ],
+            }
+            r_c15_ok = eval_tool.evaluate_case(by_id["CASE-15"], case15_split)
+            self.assertEqual(r_c15_ok["dimensions"]["requirements_completeness"]["status"], "pass")
+            self.assertEqual(r_c15_ok["dimensions"]["warning_appropriateness"]["status"], "needs_human_review")
+            self.assertEqual(r_c15_ok["overall_status"], "needs_human_review")
+
+            # 5) 상충 조건 한쪽이 누락된 경우 -> fail
+            case15_one_side_only = {
+                **baseline["CASE-15"],
+                "requirements": ["HWPX 파일만 허용"],
+                "uncertain_fields": [
+                    "제목(12/3)과 본문(12/5) 마감일이 상충합니다.",
+                    "세부 안내의 HWPX 파일 조건이 맞는지 재확인이 필요합니다.",
+                ],
+            }
+            r_c15_one = eval_tool.evaluate_case(by_id["CASE-15"], case15_one_side_only)
+            self.assertEqual(r_c15_one["dimensions"]["requirements_completeness"]["status"], "fail")
+
+            # 6) 충돌 경고 없이 한쪽 조건만 확정된 경우 -> fail
+            case15_no_conflict_word = {
+                **baseline["CASE-15"],
+                "requirements": ["HWPX 파일만 허용"],
+                "uncertain_fields": [
+                    "제목(12/3)과 본문(12/5) 마감일이 상충합니다.",
+                    "PDF 및 HWPX 형식 안내를 확인해 주세요.",
+                ],
+            }
+            r_c15_nowarn = eval_tool.evaluate_case(by_id["CASE-15"], case15_no_conflict_word)
+            self.assertEqual(r_c15_nowarn["dimensions"]["requirements_completeness"]["status"], "fail")
+
+            case15_empty_warn = {
+                **baseline["CASE-15"],
+                "requirements": ["HWPX 파일만 허용"],
+                "uncertain_fields": [],
+            }
+            r_c15_empty = eval_tool.evaluate_case(by_id["CASE-15"], case15_empty_warn)
+            self.assertEqual(r_c15_empty["dimensions"]["requirements_completeness"]["status"], "fail")
+            self.assertEqual(r_c15_empty["dimensions"]["warning_appropriateness"]["status"], "fail")
+
+            # 7) 제목에 자연스러운 부가 표현이 붙은 경우 (CASE-01·CASE-18 실제 응답) -> pass
+            r_c01_title = eval_tool.evaluate_case(
+                by_id["CASE-01"],
+                {**baseline["CASE-01"], "title": "과제 3: 다익스트라 최단 경로 구현"},
+            )
+            self.assertEqual(r_c01_title["dimensions"]["title_extraction"]["status"], "pass")
+            self.assertEqual(r_c01_title["overall_status"], "pass")
+
+            r_c18_title = eval_tool.evaluate_case(
+                by_id["CASE-18"],
+                {**baseline["CASE-18"], "title": "MapReduce 실습 문제"},
+            )
+            self.assertEqual(r_c18_title["dimensions"]["title_extraction"]["status"], "pass")
+            self.assertEqual(r_c18_title["overall_status"], "pass")
+
+            # 8) 핵심 제목이 다른 과제로 바뀌거나 타 과제 키워드 포함 -> fail, 모호한 부가 표현 -> needs_human_review
+            r_wrong_title = eval_tool.evaluate_case(
+                by_id["CASE-01"],
+                {**baseline["CASE-01"], "title": "벨만포드 최단 경로 구현"},
+            )
+            self.assertEqual(r_wrong_title["dimensions"]["title_extraction"]["status"], "fail")
+
+            r_mixed_title = eval_tool.evaluate_case(
+                by_id["CASE-08"],
+                {**baseline["CASE-08"], "title": "과제 A - 이진 탐색 트리 구현 및 레드블랙 트리 보고서"},
+            )
+            self.assertEqual(r_mixed_title["dimensions"]["title_extraction"]["status"], "fail")
+
+            r_ambiguous_title = eval_tool.evaluate_case(
+                by_id["CASE-18"],
+                {**baseline["CASE-18"], "title": "MapReduce 실습 및 분산 병렬 처리 요약"},
+            )
+            self.assertEqual(r_ambiguous_title["dimensions"]["title_extraction"]["status"], "needs_human_review")
+
+        mock_get_client.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
