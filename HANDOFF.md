@@ -19,6 +19,28 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 12단계-1차(대시보드 및 과제 목록 연동 통합 검증)
+
+- **이번 작업에서 구현하거나 수정한 내용**
+  - 과제 상세 페이지(`/tasks/<id>`), 전체 과제 목록(`/tasks`), 대시보드(`/`) 사이의 데이터 흐름(`db.py` ↔ `app.py` `/api/tasks*` ↔ `api.js`/`utils.js` ↔ `task_detail.js`/`tasks.js`/`dashboard.js`)을 분석하고, 실제 Flask 애플리케이션, 격리된 임시 SQLite DB, 실제 HTML/CSS/JavaScript, Headless Chrome을 결합한 통합 테스트 파일 [tests/test_dashboard_tasks_integration.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_integration.py)를 추가했습니다(운영 코드 변경 없음).
+  - **시나리오 A~E 및 반응형 연동 검증(6개 테스트)**:
+    - **시나리오 A (`test_01`)**: 상세 페이지(`/tasks/<id>?from=tasks`)에서 수정한 제목·과목명·마감일(`YYYY-MM-DD HH:MM`)·요구사항이 실제 `PUT /api/tasks/<id>`를 거쳐 SQLite DB와 대시보드(`/`), 전체 과제(`/tasks`), 새로고침 후 화면에 날짜·시간 밀림 없이 일관되게 반영되고, 비편집 필드(`status`, `raw_notice`)와 하위 체크리스트 및 다른 과제가 보존됨을 검증했습니다.
+    - **시나리오 B (`test_02`)**: 상세 페이지에서 `todo` → `in_progress` → `done` 상태 변경 시 대시보드(`/`)의 총 건수(`#task-count`)·카드별 상태 배지(`.badge-todo`/`.badge-in-progress`/`.badge-done`)·완료 시 마감 임박 배지 제거(`[data-urgency-badge]` 미표시) 및 전체 과제(`/tasks`)의 상태 필터 집계 칩(`[data-filter-count="all|todo|in_progress|done"]`)·필터링 결과가 실제 DB 상태별 레코드 수와 일치함을 검증했습니다.
+    - **시나리오 C (`test_03`)**: 상세 페이지에서 마감일을 24시간 이내(`마감 임박`) 및 과거(`마감 지남`)로 변경했을 때 대시보드(`/`, `ORDER BY due_date IS NULL, due_date ASC, id ASC`)와 전체 과제(`/tasks`, `due_asc`/`due_desc`)의 정렬 순서 및 긴급도 배지가 즉시 갱신되고, 마감일이 없는 과제(`due_date=None`, 정렬 시 항상 맨 뒤·긴급도 미표시)와 완료된 과거 마감 과제(`status="done"`, 긴급도 미표시) 예외 규칙이 두 화면에서 동일하게 유지됨을 검증했습니다.
+    - **시나리오 D (`test_04`)**: 상세 페이지에서 과제 삭제(`DELETE /api/tasks/<id>`) 시 `/tasks`와 대시보드(`/`) 모두에서 해당 카드가 제거되고, 총 건수 및 `/tasks` 상태별 집계(`[data-filter-count]`)가 즉시 갱신되며, DB에서 대상 과제와 하위 체크리스트만 `ON DELETE CASCADE`로 삭제되고 다른 과제와 그 체크리스트는 보존됨을 검증했습니다.
+    - **시나리오 E (`test_05`)**: 상세 페이지에서 제목·과목명 변경 후 `/tasks`에서 변경 전 검색어로는 `0 / 전체 3건`(`.state-filtered-empty`)이 표시되고, 변경 후 제목(대소문자 무시)·과목명 검색어 및 상태 필터 조합 시 실제 DB 레코드와 일치하는 결과가 표시됨을 검증했습니다.
+    - **반응형 UI 연동 (`test_06`)**: 실제 CSS 4종([tokens.css](file:///c:/Projects/TaskPilot/static/css/tokens.css), [layout.css](file:///c:/Projects/TaskPilot/static/css/layout.css), [components.css](file:///c:/Projects/TaskPilot/static/css/components.css), [pages.css](file:///c:/Projects/TaskPilot/static/css/pages.css))을 적용한 데스크톱(`1440×900`), 태블릿(`768×1024`), 모바일(`390×844`) 뷰포트에서 수정 결과가 반영된 대시보드(`/`)와 전체 과제(`/tasks`) 목록·집계·검색/필터 컨트롤 및 전체 삭제 후 빈 상태(`.state-empty`) 모두 가로 스크롤 넘침이나 요소 겹침이 없음을 검증했습니다.
+- **변경된 파일과 각 파일의 역할**
+  - [tests/test_dashboard_tasks_integration.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_integration.py): 상세 페이지·전체 과제·대시보드 간 수정/상태 변경/마감일·정렬·긴급도/삭제/검색·필터 연동 및 3종 해상도(1440/768/390px) 반응형 통합 테스트 6개 추가
+  - [HANDOFF.md](file:///c:/Projects/TaskPilot/HANDOFF.md): 12단계-1차 통합 검증 결과 및 전체 테스트 수(`80` → `86`) 갱신
+- **실행한 테스트와 통과·실패 결과**
+  - `.venv\Scripts\python.exe -m unittest tests.test_dashboard_tasks_integration -v` → **6개 테스트 모두 통과 (`Ran 6 tests in 19.180s` — `OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **전체 86개 테스트 모두 통과 (`Ran 86 tests in 44.901s` — `OK`)**
+- **현재 확인된 문제와 미해결 사항**
+  - 상세 페이지(`/tasks/<id>`), 전체 과제(`/tasks`), 대시보드(`/`) 간 데이터 연동, 집계, 정렬·긴급도, 삭제 Cascade 및 반응형 레이아웃에서 발견된 기능 결함이나 회귀 문제는 없습니다.
+- **다음 작업에서 진행할 항목**
+  - 사용자 요청 시 12단계-1차 검증 테스트 커밋 또는 추가 통합/문서 정리 진행
+
 ### 최근 작업 기록 (2026-11-22): 11단계-4차(과제 상세 페이지 통합 검증)
 
 - **이번 작업에서 구현하거나 수정한 내용**
@@ -345,6 +367,7 @@
 | [tests/test_task_detail_status.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_status.py)     | 과제 상세 3종 상태 전환·DB 영속성·오류 복구·중복 차단·상호 잠금·1440/390px 상태 UI 테스트 4개                       |
 | [tests/test_task_detail_return_path.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_return_path.py) | 과제 상세 페이지 복귀 경로(`?from=dashboard|tasks`), Open Redirect 차단, 수정·상태 변경 후 복귀 유지 테스트 4개        |
 | [tests/test_dashboard_urgency.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_urgency.py)     | 대시보드 긴급도 통일 표시·기준 일치·회귀·모바일 배지 레이아웃 검증 테스트 2개                                           |
+| [tests/test_dashboard_tasks_integration.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_integration.py) | 상세 페이지·전체 과제·대시보드 간 수정/상태/마감일·정렬·긴급도/삭제/검색·필터 및 1440/768/390px 반응형 연동 통합 테스트 6개 |
 | [tests/test_task_form_warnings.py](file:///c:/Projects/TaskPilot/tests/test_task_form_warnings.py)   | 과제 등록 폼 AI 경고/필드 안내 분리·중복 제거·복수 과제 강조 패턴·scrollIntoView·등록 흐름 유지 프론트엔드 테스트 3개 |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                                   | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
 | `templates/`                                                                                         | `base.html`(공통 레이아웃, 하단 탭), `index.html`(대시보드), `tasks.html`(전체 과제), `task_form.html`(과제 등록), `task_detail.html`(과제 상세) |
@@ -375,7 +398,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 80 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 86 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 
