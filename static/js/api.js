@@ -52,7 +52,13 @@
 
   var api = {
     ApiError: ApiError,
-    getTasks: function () { return request('GET', '/api/tasks'); },
+    getTasks: async function () {
+      var data = await request('GET', '/api/tasks');
+      if (!Array.isArray(data)) {
+        throw new ApiError('과제 목록을 해석할 수 없습니다.', 502);
+      }
+      return data;
+    },
     getTask: function (id) { return request('GET', '/api/tasks/' + encodeURIComponent(id)); },
     createTask: function (payload) { return request('POST', '/api/tasks', payload); },
     updateTask: function (id, payload) { return request('PUT', '/api/tasks/' + encodeURIComponent(id), payload); },

@@ -19,6 +19,33 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 12단계-2차(대시보드 및 과제 목록 UX·예외 상황 검증)
+
+- **이번 작업에서 구현하거나 수정한 내용**
+  - 대시보드(`/`)와 전체 과제 목록(`/tasks`)의 빈 상태·대규모 목록(1/10/30/100건)·날짜/상태 예외·API 오류 복구·중복 요청 및 비동기 상호작용·브라우저 뒤로 가기(`history.back`) 및 새로고침·반응형 UI를 검증하고, 결함 수정 1건 및 테스트 파일 [tests/test_dashboard_tasks_ux.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_ux.py)(7개 테스트)를 추가했습니다.
+  - **발견된 결함 및 최소 수정 (`static/js/api.js`)**:
+    - `GET /api/tasks`가 HTTP 200과 함께 배열이 아닌 JSON(`{}` 또는 문자열 등)을 반환하면 `api.getTasks()`가 예외를 던지지 않고 그대로 반환하여 [static/js/dashboard.js](file:///c:/Projects/TaskPilot/static/js/dashboard.js)와 [static/js/tasks.js](file:///c:/Projects/TaskPilot/static/js/tasks.js)가 오류 화면(`.state-error`) 대신 빈 과제 화면(`.state-empty`, `'아직 등록된 과제가 없어요'`)으로 잘못 표시하는 결함을 재현·확인했습니다.
+    - [static/js/api.js](file:///c:/Projects/TaskPilot/static/js/api.js) `getTasks()`에 `getChecklists()`와 동일한 `Array.isArray(data)` 검증을 추가해 비배열 응답 시 `ApiError('과제 목록을 해석할 수 없습니다.', 502)`를 발생시키도록 최소 수정했으며, 수정 후 두 화면 모두 `.state-error`(`'과제를 불러오지 못했어요'` + `'다시 시도'`)를 정상 표시함을 확인했습니다.
+  - **시나리오 A~F 및 반응형 검증 결과**:
+    - **시나리오 A (`test_01`)**: `/` 및 `/tasks`의 0개 빈 상태(`.state-empty`, `'새 과제 등록'` 링크) ↔ 과제 생성/삭제 후 전환 및 `/tasks` 검색·필터 결과 0건(`.state-filtered-empty`, `'필터 초기화'`) 구분·복구 확인.
+    - **시나리오 B (`test_02`)**: 1/10/30/100건 규모별 반복 측정(`GET /api/tasks` 평균 `1.08~2.03 ms`, Headless Chrome 렌더링 `56.3~84.4 ms`, 100건 동기 검색·필터·정렬 왕복 `5.7~7.0 ms`), 세로 스크롤 확장, 상태별 집계 및 긴 제목/과목명 가로 넘침 없음을 확인.
+    - **시나리오 C (`test_03`)**: 고정 시각(`2026-11-21 12:00`) 기준 오늘 마감·내일(24h 이내/초과)·기한 지남·완료(과거/미래 마감 포함 긴급도 미표시)·마감 없음(정렬 맨 뒤/긴급도 미표시)·연속 60자 제목/긴 과목명/20줄 요구사항 예외가 `390×844` 모바일 뷰포트에서도 겹침·넘침 없이 표시됨을 확인.
+    - **시나리오 D (`test_04`)**: HTTP 500, 네트워크 오류, 잘못된 JSON, 비배열 JSON 객체/문자열(수정 회귀 검증), 정상 빈 배열 `[]` 및 `'다시 시도'` 복구, 미처리 예외 0건 확인.
+    - **시나리오 E (`test_05`)**: 초기 진입 시 `GET /api/tasks` 1회 호출, 로딩 중 선입력/필터의 안전한 대기 및 완료 후 반영, 빠른 연속 검색·필터·정렬의 동기 로컬 처리(추가 GET 0회), 재시도 클릭 시 버튼 즉시 제거(`showLoading`)로 중복 요청 방지 확인.
+    - **시나리오 F (`test_06`)**: `iframe` 다중 페이지 탐색 + `window.history.back()` + `location.reload()` 확인. 현재 구현은 `/tasks` 검색/필터 상태를 URL·세션에 저장하지 않고 `autocomplete="off"`가 적용되어 뒤로 가기 및 새로고침 시 기본값(`''`, `'all'`, `'due_asc'`)으로 초기화되며 DB 최신 상태와 일치함을 확인.
+    - **반응형 UI (`test_07`)**: `1440×900` → `390×844` → `768×1024` → `1440×900` 리사이즈 복구, 30건 목록, 검색 없음·오류·빈 상태를 3개 해상도 모두에서 가로 스크롤 및 요소 겹침 없이 통과 확인.
+- **변경된 파일과 각 파일의 역할**
+  - [static/js/api.js](file:///c:/Projects/TaskPilot/static/js/api.js): `getTasks()` 비배열 JSON 응답 검증(`ApiError`, 502) 추가
+  - [tests/test_dashboard_tasks_ux.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_ux.py): 12단계-2차 시나리오 A~F, 규모별 성능, 오류 복구, 탐색, 반응형 UI 검증 테스트 7개 추가
+  - [HANDOFF.md](file:///c:/Projects/TaskPilot/HANDOFF.md): 12단계-2차 검증 결과 및 전체 테스트 수(`86` → `93`) 갱신
+- **실행한 테스트와 통과·실패 결과**
+  - `.venv\Scripts\python.exe -m unittest tests.test_dashboard_tasks_ux -v` → **7개 테스트 모두 통과 (`Ran 7 tests in 14.561s` — `OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **전체 93개 테스트 모두 통과 (`Ran 93 tests in 61.515s` — `OK`)**
+- **현재 확인된 문제와 미해결 사항**
+  - 대시보드(`/`)와 전체 과제 목록(`/tasks`)의 UX·예외·오류 복구·반응형 UI에서 추가 결함은 확인되지 않았습니다. (`history.back()` 시 `/tasks` 검색/필터 유지는 미구현 설계 범위이며, 실제 외부 Flask 서버+실제 사용자 브라우저 수동 탐색은 테스트 환경 제약으로 대체됨)
+- **다음 작업에서 진행할 항목**
+  - 사용자 요청 시 12단계-2차 수정(`api.js`) 및 검증 테스트 커밋 진행
+
 ### 최근 작업 기록 (2026-11-22): 12단계-1차(대시보드 및 과제 목록 연동 통합 검증)
 
 - **이번 작업에서 구현하거나 수정한 내용**
@@ -368,6 +395,7 @@
 | [tests/test_task_detail_return_path.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_return_path.py) | 과제 상세 페이지 복귀 경로(`?from=dashboard|tasks`), Open Redirect 차단, 수정·상태 변경 후 복귀 유지 테스트 4개        |
 | [tests/test_dashboard_urgency.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_urgency.py)     | 대시보드 긴급도 통일 표시·기준 일치·회귀·모바일 배지 레이아웃 검증 테스트 2개                                           |
 | [tests/test_dashboard_tasks_integration.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_integration.py) | 상세 페이지·전체 과제·대시보드 간 수정/상태/마감일·정렬·긴급도/삭제/검색·필터 및 1440/768/390px 반응형 연동 통합 테스트 6개 |
+| [tests/test_dashboard_tasks_ux.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_ux.py) | 대시보드·전체 과제 빈 상태/1~100건 규모/날짜·상태 예외/비배열 API 오류 회귀/중복 요청/history.back·새로고침/반응형 UX 테스트 7개 |
 | [tests/test_task_form_warnings.py](file:///c:/Projects/TaskPilot/tests/test_task_form_warnings.py)   | 과제 등록 폼 AI 경고/필드 안내 분리·중복 제거·복수 과제 강조 패턴·scrollIntoView·등록 흐름 유지 프론트엔드 테스트 3개 |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                                   | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
 | `templates/`                                                                                         | `base.html`(공통 레이아웃, 하단 탭), `index.html`(대시보드), `tasks.html`(전체 과제), `task_form.html`(과제 등록), `task_detail.html`(과제 상세) |
@@ -398,7 +426,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 86 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 93 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 
