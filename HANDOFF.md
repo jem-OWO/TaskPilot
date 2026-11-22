@@ -19,6 +19,36 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 13단계-3C(추가 AI 분석 품질 검증 대상 선정)
+
+1. **구현·수정한 내용**:
+   - 기존 실제 API 검증 3건(`logs/accuracy_pilot.json`의 `CASE-01`, `CASE-05`, 및 `logs/accuracy_case08_retry.json`의 `CASE-08`)과 나머지 15개 미검증 사례(`tests/fixtures/notice_accuracy_dataset.json`)의 위험 요소를 비교·분석해 2차 실제 API 파일럿 대상 3건(`CASE-02`, `CASE-12`, `CASE-14`)과 예비 후보 2건(`CASE-18`, `CASE-15`)을 선정했습니다.
+   - 코드·프롬프트·모델·`.env`·DB는 수정하지 않았으며, 실제 Gemini API 호출은 수행하지 않았습니다.
+2. **변경된 파일과 역할**:
+   - `HANDOFF.md`: `13단계-3C` 분석 결과, 선정 대상(`CASE-02`, `CASE-12`, `CASE-14`), 예비 후보(`CASE-18`, `CASE-15`) 및 후속 실행 계획 기록
+3. **실행한 테스트와 결과** (실제 Gemini API 호출 `0`회):
+   - `.venv\Scripts\python.exe -m unittest discover -s tests -v`: 전체 `116`개 테스트 `OK` (`73.232s`)
+   - `.venv\Scripts\python.exe scripts\evaluate_notice_accuracy.py --validate-only --case-ids CASE-02 CASE-12 CASE-14 --delay 2.0 --output logs\accuracy_pilot_round2.json`: `데이터셋 검증 완료: 3건 (중복 ID 없음, 실제 API 호출 0회)`
+4. **현재 확인된 문제와 미해결 사항**:
+   - 전체 18건 중 실제 API 응답을 확보한 사례는 `CASE-01`, `CASE-05`, `CASE-08` 3건이며, 나머지 15건(특히 단순 안내사항+타 마감일 혼재, 다문단 복잡 조건, 날짜만 명시 시 `23:59` 추측 방지, 다중 날짜, 조건 모순, HTML/인젝션 등)은 아직 실제 Gemini API로 검증되지 않았습니다.
+5. **다음 작업에서 진행할 항목**:
+   - 사용자 승인 후 추천 3건(`CASE-02`, `CASE-12`, `CASE-14`) 대상 2차 파일럿 실행(`--output logs\accuracy_pilot_round2.json`) 및 결과 분석
+
+### 최근 작업 기록 (2026-11-22): 13단계-3B-3(복수 과제 분석 경고 UI 검증)
+
+1. **구현·수정한 내용**:
+   - `logs/accuracy_case08_retry.json`에 기록된 `CASE-08` 실제 Gemini 응답(`과제 A - 이진 탐색 트리 구현`, `자료구조`, `2026-12-08 23:59`, `.cpp 파일 제출`, `uncertain_fields` 1건)을 기준으로 `templates/task_form.html`, `static/js/task_form.js`, `static/js/utils.js`, `static/css/pages.css`의 복수 과제 경고 UI 동작을 검증했습니다.
+   - 기존 프로덕션 코드(`templates/`, `static/`, `services/`, `app.py`, `db.py`)에서 실제 결함이 발견되지 않아 프로덕션 코드는 수정하지 않고, `tests/test_task_form_warnings.py`에 `test_04_case08_multitask_warning_ui_lifecycle_and_mobile_layout` 회귀 테스트만 보강했습니다.
+2. **변경된 파일과 역할**:
+   - `tests/test_task_form_warnings.py`: `CASE-08` 실제 응답 구조를 Mock으로 재현해 과제 A 5개 필드 반영, `analyze-feedback-item-priority` 강조, 과제 B 제목·마감 일시·대표 과제 1개 추출 안내 보존, 수동 수정·재분석·저장 실패·저장 성공 시 경고 유지/비중복, 모바일 실제 CSS 레이아웃 가로 넘침 없음을 Headless Chrome으로 검증(4건)
+3. **실행한 테스트와 결과** (실제 Gemini API 호출 `0`회):
+   - `.venv\Scripts\python.exe -m unittest tests.test_task_form_warnings -v`: `4`건 전부 통과 (`OK`)
+   - `.venv\Scripts\python.exe -m unittest discover -s tests -v`: 전체 `116`개 테스트 `OK` (`75.445s`)
+4. **현재 확인된 문제와 미해결 사항**:
+   - 치명적·중간 수준 UI 결함은 없습니다. 다만 경미한 UX 관찰 사항으로, 현재 안내 문구는 Gemini 응답의 `대표 과제 1개(과제 A)만 추출하였으며, 누락된 과제(...)가 존재합니다`에 의존하므로, 사용자가 "과제 B는 별도로 다시 등록해야 한다"는 행동을 더 직접적으로 인지하도록 돕는 고정 보조 문구(예: 다중 과제 강조 그룹 내 안내)는 선택적 개선 여지로 남아 있습니다.
+5. **다음 작업에서 진행할 항목**:
+   - 필요 시 `logs/accuracy_case08_retry.json`의 `warning_appropriateness` 사람 검토 결과 반영 및 이후 정확도 개선/운영 검증 단계 진행
+
 ### 최근 작업 기록 (2026-11-22): 13단계-3B-2A(API 호출 실패와 분석 품질 평가 분리)
 
 1. **구현·수정한 내용**:
@@ -549,7 +579,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 115 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 116 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 

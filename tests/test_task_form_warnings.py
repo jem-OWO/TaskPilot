@@ -453,6 +453,187 @@ class TaskFormWarningsFrontendTest(IsolatedDbTestCase):
         self.assertEqual(result["failed"], [], f"실패 케이스: {result['failed']}")
         self.assertEqual(len(result["passed"]), 2)
 
+    def test_04_case08_multitask_warning_ui_lifecycle_and_mobile_layout(self) -> None:
+        """CASE-08 실제 Gemini 응답 기준 복수 과제 경고 표시·유지·재분석·저장·모바일 레이아웃 검증."""
+        rendered = app_module.app.test_client().get("/tasks/new").get_data(as_text=True)
+        main_html = _extract_main_html(rendered)
+        css_dir = PROJECT_ROOT / "static" / "css"
+        css_bundle = "\n".join(
+            (css_dir / name).read_text(encoding="utf-8")
+            for name in ("tokens.css", "components.css", "layout.css", "pages.css")
+        )
+        utils_src = UTILS_JS_PATH.read_text(encoding="utf-8")
+        api_src = API_JS_PATH.read_text(encoding="utf-8")
+        task_form_src = TASK_FORM_JS_PATH.read_text(encoding="utf-8")
+
+        case08_response = {
+            "title": "과제 A - 이진 탐색 트리 구현",
+            "course_name": "자료구조",
+            "due_date": "2026-12-08",
+            "due_time": "23:59",
+            "requirements": [".cpp 파일 제출"],
+            "uncertain_fields": [
+                "공지에 서로 다른 과제가 2개 이상 포함되어 있어 대표 과제 1개(과제 A)만 추출하였으며, "
+                "누락된 과제(과제 B - 레드블랙 트리 보고서, 마감일시: 2026-12-15 14:00)가 존재합니다."
+            ],
+        }
+
+        html_doc = f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>{css_bundle}</style>
+</head>
+<body>
+{main_html}
+<pre id="ui-test-result"></pre>
+<script>{utils_src}</script>
+<script>{api_src}</script>
+<script>
+(function () {{
+  var out = {{ passed: [], failed: [] }};
+  function assert(cond, msg) {{
+    if (!cond) throw new Error(msg || 'Assertion failed');
+  }}
+  function assertEq(actual, expected, msg) {{
+    var a = JSON.stringify(actual);
+    var e = JSON.stringify(expected);
+    if (a !== e) {{
+      throw new Error((msg || 'Mismatch') + ': actual=' + a + ', expected=' + e);
+    }}
+  }}
+  function tick() {{
+    return new Promise(function (resolve) {{ setTimeout(resolve, 0); }});
+  }}
+
+  var case08Response = {json.dumps(case08_response, ensure_ascii=False)};
+  var shouldFailCreate = true;
+  var createdPayloads = [];
+
+  window.TaskPilot.api.analyzeNotice = async function () {{
+    return JSON.parse(JSON.stringify(case08Response));
+  }};
+  window.TaskPilot.api.createTask = function (payload) {{
+    if (shouldFailCreate) {{
+      return Promise.reject(new Error('임시 저장 실패 테스트'));
+    }}
+    createdPayloads.push(payload);
+    return new Promise(function () {{}});
+  }};
+
+  {task_form_src}
+
+  (async function () {{
+    try {{
+      var rawEl = document.getElementById('raw_notice');
+      var analyzeBtn = document.getElementById('analyze-btn');
+      var feedbackEl = document.getElementById('analyze-feedback');
+      var formEl = document.getElementById('task-form');
+
+      // 1) CASE-08 분석 반영: 과제 A 필드 및 과제 B 누락 경고 검증
+      rawEl.value = '자료구조 과제 A(2026-12-08 23:59) 및 과제 B(2026-12-15 14:00) 공지';
+      analyzeBtn.click();
+      await tick();
+
+      assertEq(document.getElementById('title').value, '과제 A - 이진 탐색 트리 구현', '과제 A 제목');
+      assertEq(document.getElementById('course_name').value, '자료구조', '과목명');
+      assertEq(document.getElementById('due_date').value, '2026-12-08', '마감 날짜');
+      assertEq(document.getElementById('due_time').value, '23:59', '마감 시간');
+      assertEq(document.getElementById('requirements').value, '.cpp 파일 제출', '요구사항');
+      assert(!feedbackEl.hidden && feedbackEl.classList.contains('alert-warning'), '경고 배너 표시');
+
+      var aiItems = feedbackEl.querySelectorAll('.analyze-feedback-group-ai li');
+      assertEq(aiItems.length, 1, '복수 과제 경고 1건 표시');
+      assert(aiItems[0].classList.contains('analyze-feedback-item-priority'), '복수 과제 강조 클래스');
+      var warnText = aiItems[0].textContent;
+      assert(warnText.indexOf('대표 과제 1개(과제 A)만 추출') !== -1, '대표 과제 1개 추출 안내');
+      assert(warnText.indexOf('과제 B - 레드블랙 트리 보고서') !== -1, '과제 B 제목 보존');
+      assert(warnText.indexOf('2026-12-15 14:00') !== -1, '과제 B 마감 일시 보존');
+      out.passed.push('case08_fields_and_warning_rendered');
+
+      // 2) 모바일 레이아웃 가시성 및 가로 넘침 없음 검증
+      var rect = feedbackEl.getBoundingClientRect();
+      assert(rect.width > 0 && rect.height > 0, '모바일 경고 영역 가시성');
+      assert(rect.left >= 0 && rect.right <= document.documentElement.clientWidth + 0.5, '모바일 경고 영역 좌우 초과 없음: ' + rect.right);
+      assert(
+        document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+        '모바일 가로 넘침 없음: scrollWidth=' + document.documentElement.scrollWidth + ', clientWidth=' + document.documentElement.clientWidth
+      );
+      out.passed.push('mobile_layout_no_overflow');
+
+      // 3) 수동 입력 수정 시 경고 유지 및 비중복 검증
+      var titleEl = document.getElementById('title');
+      titleEl.value = '과제 A - 이진 탐색 트리 구현(수정)';
+      titleEl.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      var reqEl = document.getElementById('requirements');
+      reqEl.value = '.cpp 파일 제출\\n테스트 케이스 포함';
+      reqEl.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      assert(!feedbackEl.hidden, '수동 수정 후에도 경고 유지');
+      assertEq(feedbackEl.querySelectorAll('.analyze-feedback-group-ai li').length, 1, '수동 수정 후 경고 비중복');
+      out.passed.push('manual_edit_preserves_warning');
+
+      // 4) 재분석 시 경고 비중복 검증
+      analyzeBtn.click();
+      await tick();
+      assertEq(feedbackEl.querySelectorAll('.analyze-feedback-group-ai li').length, 1, '재분석 후에도 경고 1건 유지');
+      out.passed.push('reanalyze_no_duplicate_warning');
+
+      // 5) 저장 실패 후에도 경고 유지 + 성공 시 과제 A payload 전송 검증
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      await tick();
+      assert(!document.getElementById('form-error').hidden, '저장 실패 배너 표시');
+      assert(!feedbackEl.hidden, '저장 실패 시에도 경고 유지');
+      assertEq(feedbackEl.querySelectorAll('.analyze-feedback-group-ai li').length, 1, '저장 실패 후 경고 비중복');
+
+      shouldFailCreate = false;
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      await tick();
+      assertEq(createdPayloads.length, 1, '과제 A 저장 호출');
+      assertEq(createdPayloads[0].title, '과제 A - 이진 탐색 트리 구현');
+      assertEq(createdPayloads[0].due_date, '2026-12-08 23:59');
+      assert(!('uncertain_fields' in createdPayloads[0]), 'uncertain_fields 미전송');
+      out.passed.push('submit_failure_and_success_preserve_consistency');
+    }} catch (err) {{
+      out.failed.push({{ name: 'case08_ui', error: err && err.message ? err.message : String(err) }});
+    }}
+    document.getElementById('ui-test-result').textContent = JSON.stringify(out);
+  }})();
+}})();
+</script>
+</body>
+</html>
+"""
+        browser = _find_headless_browser()
+        with tempfile.TemporaryDirectory(prefix="taskpilot_case08_ui_") as tmp_dir:
+            tmp_path = Path(tmp_dir) / "case08_mobile.html"
+            profile_dir = Path(tmp_dir) / "profile"
+            tmp_path.write_text(html_doc, encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    str(browser),
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--window-size=390,844",
+                    f"--user-data-dir={profile_dir}",
+                    "--virtual-time-budget=5000",
+                    "--dump-dom",
+                    tmp_path.as_uri(),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            m = re.search(r'<pre id="ui-test-result">(.*?)</pre>', proc.stdout, re.DOTALL)
+            self.assertIsNotNone(m, proc.stdout)
+            result = json.loads(html.unescape(m.group(1).strip()))
+            self.assertEqual(result["failed"], [], f"실패 케이스: {result['failed']}")
+            self.assertEqual(len(result["passed"]), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

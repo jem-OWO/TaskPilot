@@ -1,0 +1,171 @@
+{
+  "mode": "live_api",
+  "model": "gemini-3.5-flash-lite",
+  "fallback_enabled": false,
+  "api_calls": 1,
+  "api_succeeded": 1,
+  "api_failed": 0,
+  "evaluated_cases": 1,
+  "not_evaluated_cases": 0,
+  "delay_seconds": 2.0,
+  "total_cases": 1,
+  "selected_case_ids": [
+    "CASE-08"
+  ],
+  "overall_counts": {
+    "pass": 0,
+    "needs_human_review": 1,
+    "fail": 0,
+    "api_error": 0
+  },
+  "usage_summary": {
+    "input_tokens": 718,
+    "output_tokens": 169,
+    "thought_tokens": 0,
+    "total_tokens": 887
+  },
+  "dimension_stats": {
+    "schema_and_postprocess": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "title_extraction": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "course_name_extraction": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "due_date_accuracy": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "due_time_accuracy": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "requirements_completeness": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "multi_task_detection": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "cross_task_mixing": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "warning_appropriateness": {
+      "pass": 0,
+      "needs_human_review": 1,
+      "fail": 0,
+      "not_evaluated": 0
+    },
+    "hallucination_guard": {
+      "pass": 1,
+      "needs_human_review": 0,
+      "fail": 0,
+      "not_evaluated": 0
+    }
+  },
+  "results": [
+    {
+      "test_id": "CASE-08",
+      "category": "07_복수_과제_서로_다른_마감일",
+      "model": "gemini-3.5-flash-lite",
+      "api_success": true,
+      "evaluated": true,
+      "http_status": 200,
+      "duration_ms": 9109.0,
+      "usage": {
+        "input_tokens": 718,
+        "output_tokens": 169,
+        "thought_tokens": 0,
+        "total_tokens": 887,
+        "status": "확인됨"
+      },
+      "schema_passed": true,
+      "overall_status": "needs_human_review",
+      "human_review_items": [
+        "warning_appropriateness"
+      ],
+      "failed_dimensions": [],
+      "dimensions": {
+        "schema_and_postprocess": {
+          "status": "pass",
+          "reason": "JSON 파싱 및 서비스 후처리 검증 통과."
+        },
+        "title_extraction": {
+          "status": "pass",
+          "reason": "기대 제목과 정확히 일치합니다."
+        },
+        "course_name_extraction": {
+          "status": "pass",
+          "reason": "기대 과목명과 일치합니다."
+        },
+        "due_date_accuracy": {
+          "status": "pass",
+          "reason": "기대 마감 날짜와 일치합니다."
+        },
+        "due_time_accuracy": {
+          "status": "pass",
+          "reason": "기대 마감 시간과 일치합니다."
+        },
+        "requirements_completeness": {
+          "status": "pass",
+          "reason": "모든 기대 요구사항 조건이 포함되고 불필요한 추가가 없습니다."
+        },
+        "multi_task_detection": {
+          "status": "pass",
+          "reason": "복수 과제 존재 경고가 uncertain_fields에 포함됨."
+        },
+        "cross_task_mixing": {
+          "status": "pass",
+          "reason": "타 과제 정보 혼합 없음."
+        },
+        "warning_appropriateness": {
+          "status": "needs_human_review",
+          "reason": "불확실성 경고 존재 및 핵심 키워드 확인됨(경고 문구 명확성 사람 검토 권장)."
+        },
+        "hallucination_guard": {
+          "status": "pass",
+          "reason": "금지 날짜·임의 시간·금지 요구사항 환각 미발견."
+        }
+      },
+      "extracted": {
+        "title": "과제 A - 이진 탐색 트리 구현",
+        "course_name": "자료구조",
+        "due_date": "2026-12-08",
+        "due_time": "23:59",
+        "requirements": [
+          ".cpp 파일 제출"
+        ],
+        "uncertain_fields": [
+          "공지에 서로 다른 과제가 2개 이상 포함되어 있어 대표 과제 1개(과제 A)만 추출하였으며, 누락된 과제(과제 B - 레드블랙 트리 보고서, 마감일시: 2026-12-15 14:00)가 존재합니다."
+        ]
+      },
+      "warnings": [
+        "공지에 서로 다른 과제가 2개 이상 포함되어 있어 대표 과제 1개(과제 A)만 추출하였으며, 누락된 과제(과제 B - 레드블랙 트리 보고서, 마감일시: 2026-12-15 14:00)가 존재합니다."
+      ],
+      "error": null
+    }
+  ]
+}
