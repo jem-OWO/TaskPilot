@@ -19,6 +19,19 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 11단계-2차(과제 상태 변경 기능 검증 및 테스트 보강)
+
+- **이번 작업에서 구현하거나 수정한 내용:**
+  - `db.py`(`ALLOWED_STATUSES = ("todo", "in_progress", "done")`), `static/js/utils.js`(`STATUS_META`), `templates/task_detail.html`(`#detail-status`, `#detail-status-group`), `static/js/task_detail.js`(`handleStatusChange()`, `syncStatusRadios()`, `syncControlLocks()`)의 기존 상태 변경 구현을 점검해 코드 수정 없이 요구사항 충족 확인
+  - `syncControlLocks()` 상호 잠금 규칙 확인: `isUpdatingStatus`/`isSaving`/`isDeleting` 3종은 `anyBusy`로 상호 잠금되며, 체크리스트 요청(`isCreatingChecklist`, `busyChecklistIds`)은 `tasks.status`와 독립 리소스이므로 상호 차단 없이 동작하고 `isDeleting`만 체크리스트까지 잠금
+  - `tests/test_task_detail_status.py` 신규 작성(4개 테스트): 3종 상태 양방향 전환·`{status}` payload·실제 `PUT /api/tasks/<id>` DB 영속성·새로고침 유지·404 처리·타 필드/체크리스트 보존(`test_01`), API 실패 시 기존 상태 복원·재시도·중복 요청 차단·잠금 해제(`test_02`), 수정 저장·삭제·체크리스트와의 상호 잠금/독립 규칙(`test_03`), `1440×900`/`390×844` 실제 CSS 환경 상태 UI/로딩/오류 배너 레이아웃(`test_04`) 검증
+- **변경된 파일과 각 파일의 역할:**
+  - `tests/test_task_detail_status.py`: 과제 상세 상태 변경·오류 복구·중복 차단·상호 잠금·데이터 무결성·데스크톱/모바일 UI 테스트 4개 추가
+  - `HANDOFF.md`: 11단계-2차 검증·테스트 내역 및 전체 테스트 수(`69` -> `73`) 갱신
+- **실행한 테스트와 통과·실패 결과:**
+  - `.venv\Scripts\python.exe -m unittest tests.test_task_detail_status -v` -> `Ran 4 tests in 3.259s` -> `OK`
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` -> `Ran 73 tests in 16.349s` -> `OK` (실패 0, 오류 0, 스킵 0; `--live` 실제 API 호출 제외)
+
 ### 최근 작업 기록 (2026-11-22): 11단계-1차(과제 상세 페이지 수정 기능 점검 및 종합 테스트 추가)
 
 - **이번 작업에서 구현하거나 수정한 내용:**
@@ -277,6 +290,7 @@
 | [tests/test_tasks_logic.py](file:///c:/Projects/TaskPilot/tests/test_tasks_logic.py)                 | 전체 과제 JS 검색·상태 필터·정렬·집계·긴급도 순수 로직 및 `/api/tasks` 스키마 호환성 테스트 2개                         |
 | [tests/test_tasks_page_ui.py](file:///c:/Projects/TaskPilot/tests/test_tasks_page_ui.py)             | 전체 과제 UI 로딩/오류/재시도·검색/필터/정렬·빈 상태·모바일 레이아웃·회귀 테스트 4개                                    |
 | [tests/test_task_detail_edit.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_edit.py)         | 과제 상세 수정 모드 진입·취소·4필드 부분 저장·유효성·중복 방지·오류 복구·XSS·1440/390px 레이아웃 테스트 4개         |
+| [tests/test_task_detail_status.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_status.py)     | 과제 상세 3종 상태 전환·DB 영속성·오류 복구·중복 차단·상호 잠금·1440/390px 상태 UI 테스트 4개                       |
 | [tests/test_task_detail_return_path.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_return_path.py) | 과제 상세 페이지 복귀 경로(`?from=dashboard|tasks`), Open Redirect 차단, 수정·상태 변경 후 복귀 유지 테스트 4개        |
 | [tests/test_dashboard_urgency.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_urgency.py)     | 대시보드 긴급도 통일 표시·기준 일치·회귀·모바일 배지 레이아웃 검증 테스트 2개                                           |
 | [tests/test_task_form_warnings.py](file:///c:/Projects/TaskPilot/tests/test_task_form_warnings.py)   | 과제 등록 폼 AI 경고/필드 안내 분리·중복 제거·복수 과제 강조 패턴·scrollIntoView·등록 흐름 유지 프론트엔드 테스트 3개 |
@@ -309,7 +323,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 69 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 73 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 
