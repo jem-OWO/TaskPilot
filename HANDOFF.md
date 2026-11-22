@@ -19,6 +19,33 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 13단계-2차(과제 등록 경계 조건 및 사용성 심화 검증)
+
+- **이번 작업에서 구현하거나 수정한 내용**
+  - 신규 과제 등록(`/tasks/new`) 화면과 관련 JS([templates/task_form.html](file:///c:/Projects/TaskPilot/templates/task_form.html), [static/js/task_form.js](file:///c:/Projects/TaskPilot/static/js/task_form.js), [static/js/utils.js](file:///c:/Projects/TaskPilot/static/js/utils.js), [services/gemini_service.py](file:///c:/Projects/TaskPilot/services/gemini_service.py))의 입력 경계 조건, 비동기 경합, 요구사항 처리, 브라우저 탐색, 접근성·반응형 사용성을 검증하고 결함 1건을 최소 수정했습니다.
+  - **발견된 결함 및 최소 수정 (`static/js/task_form.js`)**:
+    - AI 공지 분석 요청(`POST /api/ai/analyze-notice`)이 진행 중인 상태에서 사용자가 `#raw_notice` 공지 원문을 다른 내용으로 변경하면, 뒤늦게 도착한 이전 공지의 응답이 새 공지의 폼(`title`, `course_name`, `due_date`, `due_time`, `requirements`)을 덮어쓰고 성공 배너까지 표시하는 비동기 경합 결함을 재현했습니다.
+    - [static/js/task_form.js](file:///c:/Projects/TaskPilot/static/js/task_form.js)에 요청 시퀀스(`analyzeRequestSeq`)와 요청 시점 공지 비교(`el('raw_notice').value !== requestedNotice`)를 추가하여, 분석 중 원문이 바뀐 오래된 응답은 폼에 반영하지 않고 경고 안내(`'분석 중 공지 원문이 변경되어 이전 분석 결과를 반영하지 않았습니다...'`)를 표시하며 잠금만 해제하도록 최소 수정했습니다.
+  - **시나리오 A~G 검증 (`tests/test_task_create_edge_cases.py`, 7개 테스트)**:
+    - **시나리오 A (`test_01`)**: 공지 빈 문자열/공백/20,000자(허용)/20,001자(프론트·백엔드 모두 차단), 줄바꿈·탭·이모지·HTML(`<script>`/`<img>`)·긴 URL·앞뒤 공백 입력의 무손실 보존 및 상세 화면 XSS 안전·가로 넘침 없음 검증.
+    - **시나리오 B (`test_02`)**: 제목 1자·60자·61자+(AI 추출 시 카운터 `61/60` 강조 및 제출 차단)·공백 전용 차단, 긴 과목명, HTML/특수문자, 한영 혼합 입력 검증(단, 60자 상한은 프론트엔드 `TITLE_MAX=60` 검증이며 백엔드 `db._validate_title()`은 비어 있지 않은 문자열 여부만 검증).
+    - **시나리오 C (`test_03`)**: `00:00`/`23:59`, 날짜만 입력(시간 필수 오류), 시간만 입력(`due_date: null`), 윤년 `2028-02-29`, 무효 날짜(`2027-02-29`/`2026-02-30`/`2026-04-31`/`2026-13-01` 검증 및 Chrome `<input type="date">` 정규화 우회 차단), 과거(`2020-01-01`)·먼 미래(`2099-12-31`) 허용, 타임존 밀림 없음 검증.
+    - **시나리오 D (`test_04`)**: AI 분석 연속 클릭 차단, 분석 중 제출 차단, 분석 중 원문 변경 시 오래된 응답 덮어쓰기 방지 회귀 검증, 재분석 실패(`503`) 시 기존 입력·분석 결과 유지 및 재시도 성공 검증.
+    - **시나리오 E (`test_05`)**: 요구사항 공백(`null`), 연속 빈 줄·앞뒤 공백, 80줄 장문, 중복 줄, 빠른 칩+수동 입력 혼합 및 항목 삭제 저장 검증.
+    - **시나리오 F (`test_06`)**: `iframe` 탐색으로 분석 후 새로고침 초기화, 등록(`/?registered=1`) 후 `history.back()`·`history.forward()` 시 중복 `POST /api/tasks` 0회, 분석 중 이탈 시 미처리 예외·부정 저장 없음을 검증.
+    - **시나리오 G (`test_07`)**: `label`/`aria-labelledby`/`aria-describedby`/`aria-busy`/`aria-live="polite"`/`role="alert"`, 주요 요소 키보드 포커스·칩 활성화, `1440×900`·`768×1024`·`390×844` 및 모바일 가상 키보드 축소 뷰포트(`390×420`) 가로 넘침 없음·가독성 검증.
+- **변경된 파일과 각 파일의 역할**
+  - [static/js/task_form.js](file:///c:/Projects/TaskPilot/static/js/task_form.js): AI 분석 요청 중 원문 변경 시 오래된 응답 덮어쓰기 방지(`analyzeRequestSeq`, `requestedNotice` 검증)
+  - [tests/test_task_create_edge_cases.py](file:///c:/Projects/TaskPilot/tests/test_task_create_edge_cases.py): 13단계-2차 경계 조건·비동기 경합 회귀·요구사항·탐색·접근성·모바일 사용성 테스트 7개 추가
+  - [HANDOFF.md](file:///c:/Projects/TaskPilot/HANDOFF.md): 13단계-2차 검증·수정 내역 및 전체 테스트 수(`99` → `106`) 갱신
+- **실행한 테스트와 통과·실패 결과**
+  - `.venv\Scripts\python.exe -m unittest tests.test_task_create_edge_cases -v` → **7개 테스트 모두 통과 (`Ran 7 tests in 7.255s` — `OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **전체 106개 테스트 모두 통과 (`Ran 106 tests in 79.976s` — `OK`)**
+- **현재 확인된 문제와 미해결 사항**
+  - 신규 과제 등록 경계 조건·사용성 심화 검증에서 추가 기능 결함은 발견되지 않았습니다. (`title` 60자 상한은 프론트엔드 UX 규칙으로 백엔드 `POST /api/tasks`는 공백 여부만 검증하며, 실제 live HTTP 서버·실제 모바일 OS 가상 키보드 검증은 테스트 환경 제약으로 대체됨)
+- **다음 작업에서 진행할 항목**
+  - 사용자 요청 시 13단계-2차 수정(`task_form.js`) 및 테스트 커밋 진행
+
 ### 최근 작업 기록 (2026-11-22): 13단계-1차(신규 과제 등록 전체 흐름 통합 테스트)
 
 - **이번 작업에서 구현하거나 수정한 내용**
@@ -420,6 +447,7 @@
 | [tests/test_dashboard_tasks_ux.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_ux.py) | 대시보드·전체 과제 빈 상태/1~100건 규모/날짜·상태 예외/비배열 API 오류 회귀/중복 요청/history.back·새로고침/반응형 UX 테스트 7개 |
 | [tests/test_task_form_warnings.py](file:///c:/Projects/TaskPilot/tests/test_task_form_warnings.py)   | 과제 등록 폼 AI 경고/필드 안내 분리·중복 제거·복수 과제 강조 패턴·scrollIntoView·등록 흐름 유지 프론트엔드 테스트 3개 |
 | [tests/test_task_create_flow.py](file:///c:/Projects/TaskPilot/tests/test_task_create_flow.py)     | 신규 과제 등록(/tasks/new) 공지 분석·검토·수동 수정·저장·예외 복구·대시보드/목록/상세 반영 및 1440/768/390px 통합 테스트 6개 |
+| [tests/test_task_create_edge_cases.py](file:///c:/Projects/TaskPilot/tests/test_task_create_edge_cases.py) | 신규 과제 등록 공지·제목·날짜/시간·AI 비동기 경합·요구사항·브라우저 탐색·접근성/모바일 사용성 경계 테스트 7개 |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                                   | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
 | `templates/`                                                                                         | `base.html`(공통 레이아웃, 하단 탭), `index.html`(대시보드), `tasks.html`(전체 과제), `task_form.html`(과제 등록), `task_detail.html`(과제 상세) |
 | `static/js/`                                                                                         | `api.js`(fetch 래퍼·체크리스트 API), `utils.js`(폼 검증, 날짜 분리/표시, 공통 긴급도 판별), `dashboard.js`(목록·긴급도 표시), `tasks.js`(전체 과제 로직·UI 연동), `task_form.js`(등록·AI 분석), `task_detail.js`(상세 조회·수정·상태 변경·삭제·체크리스트·복귀 경로 유지) |
@@ -449,7 +477,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 99 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 106 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 

@@ -19,6 +19,7 @@
   var FIELDS = ['title', 'due_date', 'due_time', 'status'];
   var isSubmitting = false;
   var isAnalyzing = false;
+  var analyzeRequestSeq = 0;
 
   function el(name) { return document.getElementById(name); }
 
@@ -265,18 +266,31 @@
         return;
       }
 
+      var requestId = ++analyzeRequestSeq;
+      var requestedNotice = check.value;
       clearAnalyzeFeedback();
       setAnalyzing(true);
       try {
-        var analysisData = await api.analyzeNotice(check.value);
+        var analysisData = await api.analyzeNotice(requestedNotice);
+        if (requestId !== analyzeRequestSeq || el('raw_notice').value !== requestedNotice) {
+          renderAnalyzeFeedback(
+            'warning',
+            '분석 중 공지 원문이 변경되어 이전 분석 결과를 반영하지 않았습니다. 변경된 내용으로 다시 분석해 주세요.',
+            []
+          );
+          return;
+        }
         applyAnalysisToForm(analysisData);
       } catch (e) {
+        if (requestId !== analyzeRequestSeq) return;
         var msg = e && e.message
           ? e.message
           : 'AI 공지 분석에 실패했습니다. 잠시 후 다시 시도해 주세요.';
         renderAnalyzeFeedback('error', msg, []);
       } finally {
-        setAnalyzing(false);
+        if (requestId === analyzeRequestSeq) {
+          setAnalyzing(false);
+        }
       }
     });
   }
