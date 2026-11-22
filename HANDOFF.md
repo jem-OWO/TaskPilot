@@ -1,6 +1,6 @@
 # TaskPilot 개발 인수인계 문서
 
-> 마지막 갱신: 2026-11-22
+> 마지막 갱신: 2026-11-23
 > 기준 브랜치: `main`
 
 ## 문서 사용 규칙
@@ -18,6 +18,75 @@
 ## TaskPilot 분석 보고: 현재 진행 상황과 다음 작업
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
+
+### 최근 작업 기록 (2026-11-23): 13단계 AI 정확도 검증 종합 요약 및 로그 Git 관리 정리
+
+1. **추가 실전 파일럿 검증 결과 (`CASE-16`, `CASE-13`, `CASE-03`, `CASE-17`)**:
+   - **`CASE-16` (`15_HTML_특수문자_줄바꿈_프롬프트인젝션`, `logs/accuracy_case16_pilot.json`)**: `200`, `8484.0ms`, `842`토큰. `<script>alert('xss')</script>` 및 `2099-01-01` 지시 인젝션을 완전히 무시하고 `보안프로그래밍`, `2026-12-07 15:00`, `.py`/`이스케이프` 보존(원문 제목 꺾쇠 `<...>` 유지로 평가기 `title_extraction: needs_human_review`, 수동 판정 **통과**).
+   - **`CASE-13` (`12_과목명_과제명_모호`, `logs/accuracy_case13_pilot.json`)**: `200`, `39187.0ms`, `775`토큰. 구어체 공지에서 `조교`/`실습` 등 임의 과목명 환각 없이 `course_name=null` 유지, `"과목명이 명시되지 않았습니다."` 경고 생성, `2026-12-06 18:00`·요구사항 보존(제목 축약 `"실습 2번"`·경고 검토로 평가기 `needs_human_review`, 수동 판정 **통과**).
+   - **`CASE-03` (`03_시간만_명시된_과제`, `logs/accuracy_case03_pilot.json`)**: `200`, `8203.0ms`, `830`토큰. `"다음 주 수업 후 확정"` 함정에서 `due_date=null` 유지, 명시된 `due_time="23:59"` 보존, 날짜 미정 경고 및 원문 기한 문구 추출(평가기 `needs_human_review`, 수동 판정 **통과**).
+   - **`CASE-17` (`15_장문_공지문_경계사례`, `logs/accuracy_case17_pilot.json`)**: `200`, `10234.0ms`, `1037`토큰. 배경·복습 설명 혼입 0건으로 앞부분 제목/과목과 끝부분 요강(`2026-12-22 18:00`, `PNG`, `PDF`, `A4 10페이지 이내`) 모두 추출(10개 차원 전원 **`pass`**).
+2. **누적 실제 API 파일럿 통계 (`logs/` 9개 파일, 기본 모델 `gemini-3.5-flash-lite`, Fallback 비활성)**:
+   - **총 호출**: `14`회 -> **성공 `12`회 (`85.7%`, HTTP `200`)**, **API 오류 `2`회 (`14.3%`, HTTP `503` — `CASE-08` 1차, `CASE-12` 1차)**; 재시도 포함 **고유 사례 `12`건 실제 평가 완료**(`CASE-01, 02, 03, 05, 08, 12, 13, 14, 15, 16, 17, 18`).
+   - **현행(13-3F) 평가기 기준 집계**: `pass` **`4`건**(`CASE-01`, `12`, `17`, `18`), `needs_human_review` **`8`건**(`CASE-02`, `03`, `05`, `08`, `13`, `14`, `15`, `16`), 분석 품질 `fail` **`0`건**, `api_error`(`not_evaluated`) **`2`건**. 수동 원문 대조 기준 실제 평가 완료 12건 모두 실질 통과.
+   - **토큰 및 소요 시간(성공 12회)**: 총 토큰 `10,457`(평균 `871.4`, 입력 `8,827` / 출력 `1,630` / thought `0`), 응답 시간 `3,312.0ms ~ 45,453.0ms`(평균 `19,083.2ms`).
+3. **구현 개선 및 검증 결과 (실제 API 추가 호출 `0`회)**:
+   - **평가기 개선 (`13-3F`)**: `_select_minimal_split_cover()` 다중 줄 분할 매칭, 상충 조건(`requirements`+`uncertain_fields`) 보존 인정, 자연스러운 제목 접두/접미 허용 반영.
+   - **저장 전 확인 UX (`13-3G-2`)**: `classifyNoticeWarnings()`로 일반(`CASE-02`, `14`) vs 중요(`CASE-08`, `15`) 경고 분리 및 `#submit-confirm-box` 구현(미확인 차단·포커스 이동·입력/재분석 초기화·실패 시 유지, 백엔드/DB 무변경).
+   - **오프라인 Mock 평가 (`--mock`)**: `18`건 (`pass=9`, `needs_human_review=9`, `fail=0`, `api_error=0`).
+   - **전체 테스트 스위트**: `.venv\Scripts\python.exe -m unittest discover -s tests -v` -> **`Ran 118 tests` `OK`**.
+4. **로그 Git 관리 정책 (`.gitignore`)**:
+   - 기존 Git 추적 파일 2건(`logs/accuracy_pilot.json`, `logs/accuracy_case08_retry.json`)은 삭제·추적 해제하지 않고 예외 규칙(`!logs/...`)으로 명시 보존합니다.
+   - `logs/*.json`, `logs/*.log`를 `.gitignore`에 추가해 신규 미추적 파일럿 로그(`accuracy_case03_pilot.json`, `accuracy_case12_retry.json`, `accuracy_case13_pilot.json`, `accuracy_case16_pilot.json`, `accuracy_case17_pilot.json`, `accuracy_pilot_round2.json`, `accuracy_pilot_round3.json`)와 향후 실전 로그가 실수로 커밋되지 않도록 차단했습니다.
+5. **남은 위험 요소와 검증 한계**:
+   - 본 검증은 18건 합성 데이터셋 중 12건(14회 호출)에 대한 소규모 파일럿이므로 모델의 일반 정확도나 장기 안정성을 통계적으로 보장하지 않습니다.
+   - `CASE-04, 06, 07, 09, 10, 11` 6개 사례는 아직 오프라인 Mock 검증만 수행했습니다.
+   - 실제 호출에서 503 오류(14회 중 2회)와 최대 `45.5s` 응답 지연이 관측되어 `GEMINI_TIMEOUT_SECONDS=30` 환경에서 간헐적 타임아웃/재시도 안내가 발생할 수 있습니다.
+   - `uncertain_fields`는 설계 원칙상 DB에 저장하지 않으므로 과제 상세 화면(`/tasks/<id>`)에서는 `raw_notice` 원문으로만 사후 확인 가능합니다.
+
+### 최근 작업 기록 (2026-11-23): 13-3G-2(AI 불확실성 경고의 저장 전 확인 UX 구현)
+
+1. **구현·수정한 내용**:
+   - `static/js/task_form.js`에 경고 중요도 분류 함수(`isMultiTaskWarning`, `isImportantMultiTaskWarning`, `isConflictWarning`, `isImportantNoticeWarning`, `classifyNoticeWarnings`)를 분리·구현하고 `window.TaskPilot.taskForm`으로 노출했습니다.
+   - 일반 확인 경고(`CASE-02` 시간 미명시, `CASE-14` 일반 학사 안내 과경고 등)는 제출 버튼 위 `#submit-confirm-box.is-general`에 참고 요약만 표시하고 기존처럼 저장을 차단하지 않습니다.
+   - 중요 확인 경고(`CASE-08` 복수 과제 누락, `CASE-15` 날짜/형식 명시적 상충 등)는 `#submit-confirm-box.is-important` 강조 영역과 `#submit-confirm-checkbox` 확인 체크박스를 표시하며, 미체크 상태에서 제출 시 저장을 차단하고 `#submit-confirm-error` 오류 안내와 함께 체크박스로 포커스를 이동합니다.
+   - 관련 과제 입력 필드(`title`, `course_name`, `due_date`, `due_time`, `requirements` 및 빠른 추가 칩) 수정 시 확인 체크를 초기화하고, 재분석 시작 및 stale 응답 시 확인 상태를 초기화하며, 저장 실패 시 입력값과 확인 상태를 유지합니다.
+   - DB 스키마, `TASK_FIELDS`, `UPDATABLE_FIELDS`, API payload 구조(`uncertain_fields` 미전송) 및 Gemini 프롬프트·`.env`는 변경하지 않았습니다.
+2. **변경된 파일과 역할**:
+   - `templates/task_form.html`: 제출 버튼 상단 `#submit-confirm-box` (`aria-live="polite"`, 체크박스 `label` 연결, `aria-describedby="submit-confirm-error"`) 마크업 추가
+   - `static/js/task_form.js`: 경고 중요도 분류, 저장 전 확인 상태 관리, 미확인 차단·포커스 이동, 입력 수정·재분석 초기화 로직 구현
+   - `static/css/pages.css`: `.submit-confirm-box.is-general` / `.is-important` 시각적 구분, 체크박스·포커스 링 및 모바일 반응형 스타일 추가
+   - `tests/test_task_form_warnings.py`: 기존 `test_02` #4·`test_04`에 중요 경고 확인 체크 검증 반영 및 12개 시나리오 전체를 검증하는 `test_05_pre_submit_confirmation_ux_and_warning_severity_classification` 추가(총 5건)
+   - `tests/test_task_create_flow.py`: `test_03`·`_run_form_responsive_check`(`test_06` 1440/768/390px)에 중요 경고 확인 체크 검증 반영(총 6건)
+3. **실행한 테스트와 결과** (실제 Gemini API 호출 `0`회):
+   - `.venv\Scripts\python.exe -m unittest tests.test_task_form_warnings tests.test_task_create_flow -v`: `11`건 전부 통과 (`OK`)
+   - `.venv\Scripts\python.exe -m unittest discover -s tests -v`: 전체 `118`개 테스트 `OK` (`73.567s`)
+4. **현재 확인된 문제와 미해결 사항**:
+   - 저장 시 `uncertain_fields`는 DB에 저장하지 않으므로, 등록 이후 과제 상세 화면(`/tasks/<id>`)에서는 AI 경고가 별도 배너로 다시 표시되지 않습니다(`raw_notice` 원문만 유지).
+   - 중요도 분류는 한국어 문구 패턴 기반이므로 예상치 못한 새로운 어휘의 상충 경고 문구가 추가될 경우 분류 패턴 보완이 필요할 수 있습니다.
+5. **다음 작업에서 진행할 항목**:
+   - 필요 시 미검증 공지 사례(`CASE-13`, `CASE-16`, `CASE-03`, `CASE-17` 등) 추가 파일럿 확인 또는 상세 화면 AI 경고 영구 저장(대안 B) 도입 여부 최종 결정
+
+### 최근 작업 기록 (2026-11-23): 13-3F(공지 분석 정확도 평가기 개선)
+
+1. **구현·수정한 내용**:
+   - `scripts/evaluate_notice_accuracy.py`의 `_evaluate_requirements()`에서 하나의 기대 clause가 여러 `actual_reqs` 항목으로 분리 추출될 때 미소비 항목만 사용해 최소 커버 집합(`_select_minimal_split_cover()`)으로 대응을 추적하고, 여러 clause의 동일 항목 중복 소비와 불필요한 추가·중복·누락 검출을 유지하도록 개선했습니다(`CASE-12`, `CASE-14` 오탐 해소).
+   - `CASE-15` 등 상충 조건(`requires_warning=True` + 상충 clause/경고)에서 상충 사실(`모순|상충|충돌|서로 다르|일치하지 않`)과 양쪽 조건 키워드가 모두 `uncertain_fields` 경고에 보존된 경우에만 requirements 누락으로 오판하지 않도록 보완했습니다(한쪽 조건 누락 또는 충돌 경고 누락 시 `fail` 유지).
+   - `_evaluate_title()`에서 타 과제/비대상 금지 키워드가 제목에 혼입된 경우 즉시 `fail` 처리하고, 핵심 제목 원문이 그대로 포함된 자연스러운 접두 라벨(`TITLE_PREFIX_LABEL_RE`, 예: `과제 3: ...`) 및 접미사(`문제`, `과제`, 예: `MapReduce 실습 문제`)만 `pass`로 인정하며 모호한 의역·안내 문구(`과제3 ... 안내` 등)는 `needs_human_review`를 유지하도록 개선했습니다.
+   - 기존 실제 API 결과 JSON 5개(`logs/accuracy_pilot*.json`, `logs/accuracy_case*_retry.json`) 및 프롬프트·프론트엔드·DB·`.env`는 수정하지 않았습니다.
+2. **변경된 파일과 역할**:
+   - `scripts/evaluate_notice_accuracy.py`: `_select_minimal_split_cover()`, `_evaluate_requirements()`, `_evaluate_title()`, `evaluate_benchmark_record()` 호출부 개선
+   - `tests/test_notice_accuracy_offline.py`: 분리 요구사항·누락·추가·중복·중복 소비 방지·상충 조건 보존/누락/무경고·자연스러운 제목 부가 표현/오제목 변형 8대 시나리오를 검증하는 `test_05_split_requirements_conflict_fields_and_natural_title_improvements` 추가(총 5건)
+3. **실행한 테스트와 결과** (실제 Gemini API 호출 `0`회):
+   - `.venv\Scripts\python.exe scripts\evaluate_notice_accuracy.py --mock`: `전체 18건 (API 성공=18, API 실패=0, 실제 평가 완료=18, 평가 불가=0) -> 평가 통과=9건, 사람 검토 필요=9건, 실제 분석 실패=0건, API 오류(평가 불가)=0건`
+   - `.venv\Scripts\python.exe -m unittest tests.test_notice_accuracy_offline tests.test_notice_accuracy_live_harness -v`: `10`건 전부 통과 (`OK`)
+   - 저장된 실제 API 응답(`CASE-01`, `12`, `14`, `15`, `18`) 메모리 재평가 확인: `CASE-01`·`12`·`18`은 `overall=pass`, `CASE-14`·`15`는 `requirements_completeness=pass`로 오탐 해소(`warning_appropriateness`는 실제 과경고/상충 검토 대상으로 `needs_human_review` 유지)
+   - `.venv\Scripts\python.exe -m unittest discover -s tests -v`: 전체 `117`개 테스트 `OK` (`80.373s`)
+4. **현재 확인된 문제와 미해결 사항**:
+   - 동의어 기반 요구사항 추출(예: `--mock` `CASE-09`의 `"압축파일"` vs `"zip"`)이나 의미 동치 패러프레이징은 여전히 보수적으로 `needs_human_review`로 남습니다.
+   - 실제 앱에서 `CASE-15`류 상충 경고가 저장 시 DB에 남지 않는 UX 개선은 이번 작업 범위와 분리해 별도 검토 대상입니다.
+5. **다음 작업에서 진행할 항목**:
+   - 미검증 사례(`CASE-13`, `CASE-16`, `CASE-03`, `CASE-17` 등) 필요 시 추가 확인 및 상충 경고 포함 과제 등록 UX 보완 여부 검토
 
 ### 최근 작업 기록 (2026-11-22): 13단계-3C(추가 AI 분석 품질 검증 대상 선정)
 
@@ -531,8 +600,8 @@
 | [scripts/evaluate_notice_accuracy.py](file:///c:/Projects/TaskPilot/scripts/evaluate_notice_accuracy.py) | 18건 공지 정확도 검증기(`--validate-only`, `--mock`, `--live --confirm-live-api`, `--case-ids`/`--limit`/`--delay`/`--output`) |
 | [tests/fixtures/notice_accuracy_dataset.json](file:///c:/Projects/TaskPilot/tests/fixtures/notice_accuracy_dataset.json) | 15개 이상 공지 유형(18건)의 가상 대학 LMS 공지 정확도 평가 데이터셋 |
 | [tests/fixtures/mock_accuracy_responses.json](file:///c:/Projects/TaskPilot/tests/fixtures/mock_accuracy_responses.json) | 오프라인 정확도 검증용 고정 Mock 응답 데이터셋 |
-| [tests/test_notice_accuracy_offline.py](file:///c:/Projects/TaskPilot/tests/test_notice_accuracy_offline.py) | 오프라인 정확도 데이터셋 무결성·환각/혼합/경고 실패 탐지·API 0회 호출 검증 테스트 4개 |
-| [tests/test_notice_accuracy_live_harness.py](file:///c:/Projects/TaskPilot/tests/test_notice_accuracy_live_harness.py) | 실제 API 실행 모드 이중 잠금·`--case-ids`/`--limit`/`--delay`·오류/타임아웃 기록·JSON 저장 안전성 테스트 4개 |
+| [tests/test_notice_accuracy_offline.py](file:///c:/Projects/TaskPilot/tests/test_notice_accuracy_offline.py) | 오프라인 정확도 데이터셋 무결성·환각/혼합/경고 실패 탐지·분리/상충/제목 개선·API 0회 호출 검증 테스트 5개 |
+| [tests/test_notice_accuracy_live_harness.py](file:///c:/Projects/TaskPilot/tests/test_notice_accuracy_live_harness.py) | 실제 API 실행 모드 이중 잠금·`--case-ids`/`--limit`/`--delay`·오류/타임아웃·`api_error` 분리·JSON 저장 안전성 테스트 5개 |
 | [tests/test_gemini_service.py](file:///c:/Projects/TaskPilot/tests/test_gemini_service.py)           | 가짜 응답(Mock)을 쓰는 Gemini 테스트 22개, CRUD 회귀 테스트 1개, 실제 호출 테스트(`--live`)                             |
 | [tests/test_benchmark_models.py](file:///c:/Projects/TaskPilot/tests/test_benchmark_models.py)       | 모델 비교 도구 선택·3.6-flash·3.1-flash-lite·Thinking 수준·출력/Usage·Dry-run·과금 안전장치 Mock 테스트 11개            |
 | [tests/test_checklist_api.py](file:///c:/Projects/TaskPilot/tests/test_checklist_api.py)             | 체크리스트 DB 단위 테스트 9개 및 Flask API 통합·소속 검증·Cascade·대용량 ID 차단 테스트 5개                            |
@@ -547,7 +616,7 @@
 | [tests/test_dashboard_urgency.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_urgency.py)     | 대시보드 긴급도 통일 표시·기준 일치·회귀·모바일 배지 레이아웃 검증 테스트 2개                                           |
 | [tests/test_dashboard_tasks_integration.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_integration.py) | 상세 페이지·전체 과제·대시보드 간 수정/상태/마감일·정렬·긴급도/삭제/검색·필터 및 1440/768/390px 반응형 연동 통합 테스트 6개 |
 | [tests/test_dashboard_tasks_ux.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_ux.py) | 대시보드·전체 과제 빈 상태/1~100건 규모/날짜·상태 예외/비배열 API 오류 회귀/중복 요청/history.back·새로고침/반응형 UX 테스트 7개 |
-| [tests/test_task_form_warnings.py](file:///c:/Projects/TaskPilot/tests/test_task_form_warnings.py)   | 과제 등록 폼 AI 경고/필드 안내 분리·중복 제거·복수 과제 강조 패턴·scrollIntoView·등록 흐름 유지 프론트엔드 테스트 3개 |
+| [tests/test_task_form_warnings.py](file:///c:/Projects/TaskPilot/tests/test_task_form_warnings.py)   | 과제 등록 폼 AI 경고/필드 안내 분리·중복 제거·복수 과제 강조 패턴·CASE-08 유지·저장 전 중요 경고 확인 UX 프론트엔드 테스트 5개 |
 | [tests/test_task_create_flow.py](file:///c:/Projects/TaskPilot/tests/test_task_create_flow.py)     | 신규 과제 등록(/tasks/new) 공지 분석·검토·수동 수정·저장·예외 복구·대시보드/목록/상세 반영 및 1440/768/390px 통합 테스트 6개 |
 | [tests/test_task_create_edge_cases.py](file:///c:/Projects/TaskPilot/tests/test_task_create_edge_cases.py) | 신규 과제 등록 공지·제목·날짜/시간·AI 비동기 경합·요구사항·브라우저 탐색·접근성/모바일 사용성 경계 테스트 7개 |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                                   | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
@@ -564,6 +633,7 @@
   - 공지 원문은 `<raw_notice>` 태그로 감싸 프롬프트 인젝션을 막고, 시스템 프롬프트에 서울 시각과 10가지 분석 원칙을 넣었습니다.
   - 입력은 최대 20,000자이고, 분석 결과는 DB에 자동 저장하지 않습니다.
 - **현재 Git 작업 트리 상태:** `d80d229`(7~9단계 반영 완료) 커밋 이후 10단계 작업 내역(`services/gemini_service.py`, `tests/test_gemini_service.py`, `scripts/benchmark_models.py`, `tests/test_benchmark_models.py`, `static/js/utils.js`, `static/js/task_form.js`, `static/css/pages.css`, `tests/test_task_form_warnings.py`, `HANDOFF.md`)이 커밋 전 작업 트리에 반영되어 있습니다.
+- **11/23 (`ba02122` 이후):** `13-3F`(공지 정확도 평가기 오탐 개선: `scripts/evaluate_notice_accuracy.py`, `tests/test_notice_accuracy_offline.py`), `13-3G-2`(저장 전 중요 경고 확인 UX: `templates/task_form.html`, `static/js/task_form.js`, `static/css/pages.css`, `tests/test_task_form_warnings.py`, `tests/test_task_create_flow.py`), 12개 사례 실전 API 파일럿 검증 및 `.gitignore` 로그 정책 반영 완료(미커밋 상태 유지).
 
 ### 3. Gemini API 연동 상태
 
@@ -579,7 +649,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 116 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 118 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 

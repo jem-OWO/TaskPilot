@@ -21,3 +21,9 @@ __pycache__/
 
 # Testing
 .pytest_cache/
+
+# Pilot & runtime logs (ignore newly generated logs while preserving already-tracked baseline logs)
+logs/*.json
+logs/*.log
+!logs/accuracy_pilot.json
+!logs/accuracy_case08_retry.json
