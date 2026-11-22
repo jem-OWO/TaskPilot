@@ -19,6 +19,28 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 13단계-1차(신규 과제 등록 전체 흐름 통합 테스트)
+
+- **이번 작업에서 구현하거나 수정한 내용**
+  - 신규 과제 등록(`/tasks/new`)의 전체 사용자 흐름(`templates/task_form.html`, `static/js/task_form.js`, `static/js/utils.js`, `static/js/api.js`, `app.py`, `db.py`, `services/gemini_service.py`)을 분석하고, 실제 Flask 엔드포인트(`POST /api/ai/analyze-notice`, `POST /api/tasks`, `GET /api/tasks*`), 임시 SQLite DB, 실제 HTML/CSS/JS 및 Headless Chrome을 결합한 통합 테스트 파일 [tests/test_task_create_flow.py](file:///c:/Projects/TaskPilot/tests/test_task_create_flow.py)(6개 테스트)를 추가했습니다(운영 코드 변경 없음, 실제 Gemini API 호출 없음).
+  - **시나리오 A~F 및 반응형 통합 검증**:
+    - **시나리오 A (`test_01`)**: 공지 입력 → Flask `POST /api/ai/analyze-notice`(SDK Boundary Mock) → `task_form.js` 자동 채우기 및 성공 배너 → `POST /api/tasks` 저장 → SQLite DB 레코드(`raw_notice` 보존, `uncertain_fields` 미저장, 기존 보존 과제 무영향) → `/?registered=1` 대시보드 배너·카드·`/tasks` 목록·`/tasks/<id>` 상세 페이지 반영 및 새로고침 유지 확인.
+    - **시나리오 B (`test_02`)**: 마감일이 불명확한 공지(`due_date=None`, `due_time=None`)에서 AI가 날짜를 임의 생성하지 않고 `#analyze-feedback`의 `AI 확인 필요`(`.analyze-feedback-group-ai`)와 `입력 보완`(`.analyze-feedback-group-fields`)이 분리 표시됨을 확인한 뒤, 사용자가 직접 마감 날짜를 입력해 저장하고 각 화면에 `12월 11일 (금) 23:59`로 일관되게 표시됨을 확인.
+    - **시나리오 C (`test_03`)**: 복수 과제 공지에서 1번 과제만 비혼합 추출하고 `.analyze-feedback-item-priority` 강조·`scrollIntoView` 표시 상태에서도 `#submit-btn`이 차단되지 않고 정상 저장되며 DB에 `uncertain_fields`가 저장되지 않음을 확인.
+    - **시나리오 D·E (`test_04`)**: 파일 형식·파일명 규칙·제출 경로·지각 감점·추가 제출 금지 조건이 `requirements`에 모두 보존됨을 확인한 뒤, 사용자가 과제명·과목명·마감일시·상태(`in_progress`)·요구사항(줄 삭제/추가 및 빠른 칩 클릭)을 수동 수정해 저장하고 대시보드·목록·상세 페이지에 반영됨을 확인.
+    - **시나리오 F (`test_05`)**: 제목 누락/시간 누락/`2026-02-30` 유효성 차단, AI 분석 중 등록 잠금, HTTP 500·네트워크 오류 후 입력값 및 분석 피드백 보존, 저장 중 연속 클릭 중복 `POST` 차단, 실패 후 재시도 성공 확인.
+    - **반응형 UI (`test_06`)**: 실제 CSS 4종 적용 상태에서 `1440×900`, `768×1024`, `390×844` 해상도별 `/tasks/new` 폼 입력·마감일 2열 행·상태 세그먼트·경고 그룹·오류 배너에 가로 스크롤 넘침이나 겹침이 없음을 확인.
+- **변경된 파일과 각 파일의 역할**
+  - [tests/test_task_create_flow.py](file:///c:/Projects/TaskPilot/tests/test_task_create_flow.py): 신규 과제 등록 전체 흐름(시나리오 A~F), 데이터 무결성, 1440/768/390px 반응형 UI 통합 테스트 6개 추가
+  - [HANDOFF.md](file:///c:/Projects/TaskPilot/HANDOFF.md): 13단계-1차 통합 검증 결과 및 전체 테스트 수(`93` → `99`) 갱신
+- **실행한 테스트와 통과·실패 결과**
+  - `.venv\Scripts\python.exe -m unittest tests.test_task_create_flow -v` → **6개 테스트 모두 통과 (`Ran 6 tests in 12.389s` — `OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **전체 99개 테스트 모두 통과 (`Ran 99 tests in 70.285s` — `OK`)**
+- **현재 확인된 문제와 미해결 사항**
+  - 신규 과제 등록 전체 흐름 및 다화면 반영에서 발견된 기능 결함이나 회귀 문제는 없습니다. (실제 외부 Gemini API 호출 및 실제 live HTTP 서버 브라우저 내비게이션은 테스트 환경 제약으로 대체됨)
+- **다음 작업에서 진행할 항목**
+  - 사용자 요청 시 13단계-1차 테스트 커밋 또는 추가 기능/설정 화면 작업 진행
+
 ### 최근 작업 기록 (2026-11-22): 12단계-2차(대시보드 및 과제 목록 UX·예외 상황 검증)
 
 - **이번 작업에서 구현하거나 수정한 내용**
@@ -397,6 +419,7 @@
 | [tests/test_dashboard_tasks_integration.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_integration.py) | 상세 페이지·전체 과제·대시보드 간 수정/상태/마감일·정렬·긴급도/삭제/검색·필터 및 1440/768/390px 반응형 연동 통합 테스트 6개 |
 | [tests/test_dashboard_tasks_ux.py](file:///c:/Projects/TaskPilot/tests/test_dashboard_tasks_ux.py) | 대시보드·전체 과제 빈 상태/1~100건 규모/날짜·상태 예외/비배열 API 오류 회귀/중복 요청/history.back·새로고침/반응형 UX 테스트 7개 |
 | [tests/test_task_form_warnings.py](file:///c:/Projects/TaskPilot/tests/test_task_form_warnings.py)   | 과제 등록 폼 AI 경고/필드 안내 분리·중복 제거·복수 과제 강조 패턴·scrollIntoView·등록 흐름 유지 프론트엔드 테스트 3개 |
+| [tests/test_task_create_flow.py](file:///c:/Projects/TaskPilot/tests/test_task_create_flow.py)     | 신규 과제 등록(/tasks/new) 공지 분석·검토·수동 수정·저장·예외 복구·대시보드/목록/상세 반영 및 1440/768/390px 통합 테스트 6개 |
 | [tests/support.py](file:///c:/Projects/TaskPilot/tests/support.py)                                   | 테스트 공용 DB 격리 헬퍼(`IsolatedDbTestCase`) 및 `app` 부트스트랩 격리 모듈                                            |
 | `templates/`                                                                                         | `base.html`(공통 레이아웃, 하단 탭), `index.html`(대시보드), `tasks.html`(전체 과제), `task_form.html`(과제 등록), `task_detail.html`(과제 상세) |
 | `static/js/`                                                                                         | `api.js`(fetch 래퍼·체크리스트 API), `utils.js`(폼 검증, 날짜 분리/표시, 공통 긴급도 판별), `dashboard.js`(목록·긴급도 표시), `tasks.js`(전체 과제 로직·UI 연동), `task_form.js`(등록·AI 분석), `task_detail.js`(상세 조회·수정·상태 변경·삭제·체크리스트·복귀 경로 유지) |
@@ -426,7 +449,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 93 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 99 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 
