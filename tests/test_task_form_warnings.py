@@ -316,7 +316,7 @@ class TaskFormWarningsFrontendTest(IsolatedDbTestCase):
           assert(feedbackEl.querySelector('.analyze-feedback-group') === null, '경고 그룹 미생성');
         });
 
-        // 4) 경고가 있는 상태에서도 기존 과제 등록 흐름 정상 동작 및 uncertain_fields 미전송 검증
+        // 4) 경고가 있는 상태에서도 확인 체크 후 기존 과제 등록 흐름 정상 동작 및 uncertain_fields 미전송 검증
         await runScenario('task_submission_works_with_warnings_and_omits_uncertain_fields', async function () {
           rawEl.value = '등록 검증용 공지';
           nextAnalyzeResponse = {
@@ -331,10 +331,20 @@ class TaskFormWarningsFrontendTest(IsolatedDbTestCase):
           await tick();
 
           assert(feedbackEl.classList.contains('alert-warning'));
+          var confirmBox = document.getElementById('submit-confirm-box');
+          var confirmCheckbox = document.getElementById('submit-confirm-checkbox');
+          assert(!confirmBox.hidden && confirmBox.classList.contains('is-important'));
+
+          document.getElementById('task-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          await tick();
+          assertEq(createdPayloads.length, 0, '중요 경고 미확인 시 저장 차단');
+          assert(!document.getElementById('submit-confirm-error').hidden, '확인 요청 오류 표시');
+
+          confirmCheckbox.click();
           document.getElementById('task-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
           await tick();
 
-          assertEq(createdPayloads.length, 1, '경고가 있어도 createTask 정상 호출');
+          assertEq(createdPayloads.length, 1, '확인 체크 후 createTask 정상 호출');
           assertEq(createdPayloads[0].title, '경고 포함 과제');
           assertEq(createdPayloads[0].course_name, '운영체제');
           assertEq(createdPayloads[0].due_date, '2026-12-20 23:59');
@@ -579,18 +589,39 @@ class TaskFormWarningsFrontendTest(IsolatedDbTestCase):
       assertEq(feedbackEl.querySelectorAll('.analyze-feedback-group-ai li').length, 1, '재분석 후에도 경고 1건 유지');
       out.passed.push('reanalyze_no_duplicate_warning');
 
-      // 5) 저장 실패 후에도 경고 유지 + 성공 시 과제 A payload 전송 검증
+      // 5) 확인 전 저장 차단 -> 체크 후 저장 실패 시 상태 유지 -> 재제출 시 과제 A payload 전송 검증
+      var confirmBox = document.getElementById('submit-confirm-box');
+      var confirmCheckbox = document.getElementById('submit-confirm-checkbox');
+      assert(!confirmBox.hidden && confirmBox.classList.contains('is-important'), 'CASE-08 중요 확인 영역 표시');
+      var confirmRect = confirmBox.getBoundingClientRect();
+      assert(confirmRect.left >= 0 && confirmRect.right <= document.documentElement.clientWidth + 0.5, '모바일 확인 영역 넘침 없음');
+
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      await tick();
+      assert(document.getElementById('form-error').hidden, '체크 누락 시 서버 요청 안 함');
+      assert(!document.getElementById('submit-confirm-error').hidden, '확인 체크 오류 표시');
+      assertEq(document.activeElement, confirmCheckbox, '체크박스로 포커스 이동');
+
+      // 체크 후 관련 필드 수정 시 확인 상태 초기화 확인
+      confirmCheckbox.click();
+      assert(confirmCheckbox.checked, '체크됨');
+      titleEl.value = '과제 A - 이진 탐색 트리 구현(재수정)';
+      titleEl.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      assert(!confirmCheckbox.checked, '필드 수정 시 확인 상태 초기화');
+
+      confirmCheckbox.click();
       formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
       await tick();
       assert(!document.getElementById('form-error').hidden, '저장 실패 배너 표시');
       assert(!feedbackEl.hidden, '저장 실패 시에도 경고 유지');
+      assert(confirmCheckbox.checked, '저장 실패 시 확인 상태 유지');
       assertEq(feedbackEl.querySelectorAll('.analyze-feedback-group-ai li').length, 1, '저장 실패 후 경고 비중복');
 
       shouldFailCreate = false;
       formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
       await tick();
       assertEq(createdPayloads.length, 1, '과제 A 저장 호출');
-      assertEq(createdPayloads[0].title, '과제 A - 이진 탐색 트리 구현');
+      assertEq(createdPayloads[0].title, '과제 A - 이진 탐색 트리 구현(재수정)');
       assertEq(createdPayloads[0].due_date, '2026-12-08 23:59');
       assert(!('uncertain_fields' in createdPayloads[0]), 'uncertain_fields 미전송');
       out.passed.push('submit_failure_and_success_preserve_consistency');
@@ -607,6 +638,295 @@ class TaskFormWarningsFrontendTest(IsolatedDbTestCase):
         browser = _find_headless_browser()
         with tempfile.TemporaryDirectory(prefix="taskpilot_case08_ui_") as tmp_dir:
             tmp_path = Path(tmp_dir) / "case08_mobile.html"
+            profile_dir = Path(tmp_dir) / "profile"
+            tmp_path.write_text(html_doc, encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    str(browser),
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--window-size=390,844",
+                    f"--user-data-dir={profile_dir}",
+                    "--virtual-time-budget=5000",
+                    "--dump-dom",
+                    tmp_path.as_uri(),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            m = re.search(r'<pre id="ui-test-result">(.*?)</pre>', proc.stdout, re.DOTALL)
+            self.assertIsNotNone(m, proc.stdout)
+            result = json.loads(html.unescape(m.group(1).strip()))
+            self.assertEqual(result["failed"], [], f"실패 케이스: {result['failed']}")
+            self.assertEqual(len(result["passed"]), 5)
+
+    def test_05_pre_submit_confirmation_ux_and_warning_severity_classification(self) -> None:
+        """13-3G-2: 경고 중요도 분류(CASE-02/08/14/15), 저장 전 확인 차단/해제, 재분석·수정 초기화, 중복제출·접근성 검증."""
+        rendered = app_module.app.test_client().get("/tasks/new").get_data(as_text=True)
+        main_html = _extract_main_html(rendered)
+        css_dir = PROJECT_ROOT / "static" / "css"
+        css_bundle = "\n".join(
+            (css_dir / name).read_text(encoding="utf-8")
+            for name in ("tokens.css", "components.css", "layout.css", "pages.css")
+        )
+        utils_src = UTILS_JS_PATH.read_text(encoding="utf-8")
+        api_src = API_JS_PATH.read_text(encoding="utf-8")
+        task_form_src = TASK_FORM_JS_PATH.read_text(encoding="utf-8")
+
+        case_responses = {
+            "none": {
+                "title": "다익스트라 최단 경로 구현",
+                "course_name": "컴퓨터알고리즘",
+                "due_date": "2026-12-04",
+                "due_time": "18:00",
+                "requirements": ["Python 소스코드(.py) 1개 제출"],
+                "uncertain_fields": [],
+            },
+            "CASE-02": {
+                "title": "4주차 정규화 연습 과제",
+                "course_name": "데이터베이스설계",
+                "due_date": "2026-12-11",
+                "due_time": None,
+                "requirements": ["3차 정규화 과정이 담긴 PDF 문서 제출", "LMS에 업로드"],
+                "uncertain_fields": ["마감 시간이 명시되지 않아 해당 날짜 23시 59분 등으로 확인 필요"],
+            },
+            "CASE-14": {
+                "title": "파이프라인 해저드 분석 보고서",
+                "course_name": "컴퓨터구조",
+                "due_date": "2026-12-13",
+                "due_time": "23:59",
+                "requirements": ["PDF 파일로 제출", "LMS에 제출"],
+                "uncertain_fields": [
+                    "중간고사 성적 이의신청(금요일까지)과 관련된 별도의 과제 존재 가능성이 있으나 마감일시 및 제출 형식이 명시되지 않음"
+                ],
+            },
+            "CASE-08": {
+                "title": "과제 A - 이진 탐색 트리 구현",
+                "course_name": "자료구조",
+                "due_date": "2026-12-08",
+                "due_time": "23:59",
+                "requirements": [".cpp 파일 제출"],
+                "uncertain_fields": [
+                    "공지에 서로 다른 과제가 2개 이상 포함되어 있어 대표 과제 1개(과제 A)만 추출하였으며, "
+                    "누락된 과제(과제 B - 레드블랙 트리 보고서, 마감일시: 2026-12-15 14:00)가 존재합니다."
+                ],
+            },
+            "CASE-15": {
+                "title": "분류기 실험 결과서",
+                "course_name": "기계학습",
+                "due_date": "2026-12-05",
+                "due_time": "23:59",
+                "requirements": ["HWPX 파일만 허용"],
+                "uncertain_fields": [
+                    "제목의 마감 안내(12월 3일 18:00)와 본문의 최종 마감 안내(2026년 12월 5일 23:59)가 상충합니다.",
+                    "상단 요약의 PDF 단일 파일 제출과 세부 안내의 HWPX 파일 허용 조건이 상충하여 조교에게 재확인이 필요합니다.",
+                ],
+            },
+        }
+
+        html_doc = f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>{css_bundle}</style>
+</head>
+<body>
+{main_html}
+<pre id="ui-test-result"></pre>
+<script>{utils_src}</script>
+<script>{api_src}</script>
+<script>
+(function () {{
+  var out = {{ passed: [], failed: [] }};
+  function assert(cond, msg) {{
+    if (!cond) throw new Error(msg || 'Assertion failed');
+  }}
+  function assertEq(actual, expected, msg) {{
+    var a = JSON.stringify(actual);
+    var e = JSON.stringify(expected);
+    if (a !== e) {{
+      throw new Error((msg || 'Mismatch') + ': actual=' + a + ', expected=' + e);
+    }}
+  }}
+  function tick() {{
+    return new Promise(function (resolve) {{ setTimeout(resolve, 0); }});
+  }}
+
+  var cases = {json.dumps(case_responses, ensure_ascii=False)};
+  var nextKey = 'none';
+  var delayAnalyze = false;
+  var resolveDelayedAnalyze = null;
+  var createdPayloads = [];
+  var holdCreate = false;
+
+  window.TaskPilot.api.analyzeNotice = function () {{
+    if (delayAnalyze) {{
+      return new Promise(function (resolve) {{
+        resolveDelayedAnalyze = function () {{ resolve(JSON.parse(JSON.stringify(cases[nextKey]))); }};
+      }});
+    }}
+    return Promise.resolve(JSON.parse(JSON.stringify(cases[nextKey])));
+  }};
+  window.TaskPilot.api.createTask = function (payload) {{
+    createdPayloads.push(payload);
+    if (holdCreate) {{
+      return new Promise(function () {{}});
+    }}
+    return Promise.reject(new Error('일시 저장 실패'));
+  }};
+
+  {task_form_src}
+
+  (async function () {{
+    try {{
+      var tf = window.TaskPilot.taskForm;
+      var rawEl = document.getElementById('raw_notice');
+      var analyzeBtn = document.getElementById('analyze-btn');
+      var formEl = document.getElementById('task-form');
+      var confirmBox = document.getElementById('submit-confirm-box');
+      var confirmWrap = document.getElementById('submit-confirm-check-wrap');
+      var confirmCheckbox = document.getElementById('submit-confirm-checkbox');
+      var confirmError = document.getElementById('submit-confirm-error');
+
+      // 0) 경고 중요도 분류 함수 정확도 및 단일 키워드 오탐 방지 검증
+      assertEq(tf.classifyNoticeWarnings(cases['CASE-02'].uncertain_fields, []).level, 'general', 'CASE-02 일반');
+      assertEq(tf.classifyNoticeWarnings(cases['CASE-14'].uncertain_fields, []).level, 'general', 'CASE-14 일반');
+      assertEq(tf.classifyNoticeWarnings(cases['CASE-08'].uncertain_fields, []).level, 'important', 'CASE-08 중요');
+      var c15Class = tf.classifyNoticeWarnings(cases['CASE-15'].uncertain_fields, []);
+      assertEq(c15Class.level, 'important', 'CASE-15 중요');
+      assertEq(c15Class.importantWarnings.length, 2, 'CASE-15 중요 경고 2건');
+      assertEq(tf.isImportantNoticeWarning('제출 형식이 불명확합니다.'), false, '단일 키워드 오탐 방지1');
+      assertEq(tf.isImportantNoticeWarning('마감일이 명시되지 않았습니다.'), false, '단일 키워드 오탐 방지2');
+      assertEq(tf.isImportantNoticeWarning('상충 사항 없음'), false, '부정 표현 오탐 방지');
+      out.passed.push('severity_classification');
+
+      // 1) 경고 없는 정상 분석: 확인 UI 숨김 및 즉시 저장
+      nextKey = 'none';
+      rawEl.value = '정상 단일 공지';
+      analyzeBtn.click();
+      await tick();
+      assert(confirmBox.hidden, '정상 분석 시 확인 영역 숨김');
+      holdCreate = false;
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      await tick();
+      assertEq(createdPayloads.length, 1, '정상 분석 즉시 저장 시도');
+      out.passed.push('normal_no_warning');
+
+      // 2) CASE-02 일반 경고: 요약 표시(.is-general), 체크박스 숨김, 저장 차단 없음
+      nextKey = 'CASE-02';
+      rawEl.value = '날짜만 명시된 공지';
+      analyzeBtn.click();
+      await tick();
+      assert(!confirmBox.hidden && confirmBox.classList.contains('is-general'), 'CASE-02 일반 요약');
+      assert(confirmWrap.hidden, 'CASE-02 체크박스 숨김');
+      document.getElementById('due_time').value = '23:59';
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      await tick();
+      assertEq(createdPayloads.length, 2, 'CASE-02 저장 차단 없음');
+      out.passed.push('case02_general_nonblocking');
+
+      // 3) CASE-14 일반 경고: 과경고여도 일반 처리, 저장 차단 없음
+      nextKey = 'CASE-14';
+      rawEl.value = '안내사항 혼재 공지';
+      analyzeBtn.click();
+      await tick();
+      assert(!confirmBox.hidden && confirmBox.classList.contains('is-general'), 'CASE-14 일반 요약');
+      assert(confirmWrap.hidden, 'CASE-14 체크박스 숨김');
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      await tick();
+      assertEq(createdPayloads.length, 3, 'CASE-14 저장 차단 없음');
+      out.passed.push('case14_general_nonblocking');
+
+      // 4) CASE-15 중요 경고 2건: 확인 UI, 미체크 시 차단+포커스+접근성, 수정 시 초기화, 재분석 초기화
+      nextKey = 'CASE-15';
+      rawEl.value = '모순 공지';
+      analyzeBtn.click();
+      await tick();
+      assert(!confirmBox.hidden && confirmBox.classList.contains('is-important'), 'CASE-15 중요 영역');
+      assert(!confirmWrap.hidden, 'CASE-15 체크박스 표시');
+      assertEq(confirmBox.querySelectorAll('#submit-confirm-list li').length, 2, 'CASE-15 중요 경고 2건 표시');
+      assertEq(confirmBox.getAttribute('aria-live'), 'polite', 'aria-live 확인');
+      assertEq(confirmCheckbox.getAttribute('aria-describedby'), 'submit-confirm-error', 'aria-describedby 확인');
+      var labelFor = document.querySelector('label[for="submit-confirm-checkbox"]');
+      assert(labelFor !== null, 'label 연결 확인');
+
+      var prevCount = createdPayloads.length;
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      await tick();
+      assertEq(createdPayloads.length, prevCount, 'CASE-15 미확인 시 저장 차단');
+      assert(!confirmError.hidden, '미확인 오류 문구 표시');
+      assertEq(confirmCheckbox.getAttribute('aria-invalid'), 'true', 'aria-invalid 설정');
+      assertEq(document.activeElement, confirmCheckbox, '미확인 제출 시 체크박스로 포커스 이동');
+
+      // 체크 후 폼 입력 수정 -> 체크 해제, 재체크 후 저장 허용 + 중복 제출 방지
+      confirmCheckbox.click();
+      assert(confirmCheckbox.checked && confirmError.hidden, '체크 시 오류 해제');
+      document.getElementById('requirements').value = 'HWPX 및 PDF 여부 조교 확인 후 제출';
+      document.getElementById('requirements').dispatchEvent(new Event('input', {{ bubbles: true }}));
+      assert(!confirmCheckbox.checked, '요구사항 수정 시 확인 상태 초기화');
+
+      // 빠른 추가 칩 클릭 시에도 초기화 확인
+      confirmCheckbox.click();
+      assert(confirmCheckbox.checked);
+      document.querySelector('[data-requirement-chip]').click();
+      assert(!confirmCheckbox.checked, '요구사항 칩 클릭 시 확인 상태 초기화');
+
+      // 재분석 시작 시 초기화 + 재분석 결과가 정상이면 확인 영역 숨김 + 오래된 응답 무시
+      confirmCheckbox.click();
+      delayAnalyze = true;
+      nextKey = 'CASE-08';
+      rawEl.value = '재분석 시작 원문';
+      analyzeBtn.click();
+      assert(confirmBox.hidden && !confirmCheckbox.checked, '재분석 시작 즉시 확인 UI·체크 상태 초기화');
+      rawEl.value = '분석 중 변경된 원문';
+      resolveDelayedAnalyze();
+      await tick();
+      assert(confirmBox.hidden, 'stale 응답 시 확인 UI 복원 안 함');
+
+      delayAnalyze = false;
+      nextKey = 'none';
+      rawEl.value = '깨끗한 재분석 원문';
+      analyzeBtn.click();
+      await tick();
+      assert(confirmBox.hidden, '중요 경고 없는 재분석 결과 시 확인 UI 숨김 유지');
+
+      // CASE-15 재적용 후 확인 체크 + 중복 제출 방지 + 모바일 390px 레이아웃 검증
+      nextKey = 'CASE-15';
+      rawEl.value = '모순 공지 최종';
+      analyzeBtn.click();
+      await tick();
+      assert(
+        document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+        '모바일 가로 넘침 없음'
+      );
+      confirmCheckbox.click();
+      holdCreate = true;
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      formEl.dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}));
+      await tick();
+      assertEq(createdPayloads.length, prevCount + 1, '중복 제출 방지');
+      assert(confirmCheckbox.disabled, '제출 중 체크박스 비활성화');
+      assert(!('uncertain_fields' in createdPayloads[createdPayloads.length - 1]), 'uncertain_fields 미포함');
+      out.passed.push('case15_confirm_lifecycle_and_mobile');
+    }} catch (err) {{
+      out.failed.push({{ name: 'confirm_ux', error: err && err.message ? err.message : String(err) }});
+    }}
+    document.getElementById('ui-test-result').textContent = JSON.stringify(out);
+  }})();
+}})();
+</script>
+</body>
+</html>
+"""
+        browser = _find_headless_browser()
+        with tempfile.TemporaryDirectory(prefix="taskpilot_confirm_ux_") as tmp_dir:
+            tmp_path = Path(tmp_dir) / "confirm_ux.html"
             profile_dir = Path(tmp_dir) / "profile"
             tmp_path.write_text(html_doc, encoding="utf-8")
             proc = subprocess.run(

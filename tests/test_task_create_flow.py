@@ -249,6 +249,10 @@ def _run_form_responsive_check(rendered_full_html: str, analysis_payload: dict, 
         // 오류 배너 레이아웃까지 함께 검증하기 위해 저장 실패 유도
         document.getElementById('due_date').value = '2026-12-10';
         document.getElementById('due_time').value = '23:59';
+        var confirmWrap = document.getElementById('submit-confirm-check-wrap');
+        if (confirmWrap && !confirmWrap.hidden) {
+          document.getElementById('submit-confirm-checkbox').click();
+        }
         document.getElementById('task-form').dispatchEvent(new Event('submit', { cancelable: true }));
         await tick(50);
 
@@ -261,6 +265,7 @@ def _run_form_responsive_check(rendered_full_html: str, analysis_payload: dict, 
         var dueDateR = document.getElementById('due_date').getBoundingClientRect();
         var dueTimeR = document.getElementById('due_time').getBoundingClientRect();
         var fbR = document.getElementById('analyze-feedback').getBoundingClientRect();
+        var confirmR = document.getElementById('submit-confirm-box').getBoundingClientRect();
         var errBannerR = document.getElementById('form-error').getBoundingClientRect();
         var segRect = document.getElementById('status-group').getBoundingClientRect();
         var priorityItem = document.querySelector('.analyze-feedback-item-priority');
@@ -273,6 +278,7 @@ def _run_form_responsive_check(rendered_full_html: str, analysis_payload: dict, 
           controlsFit: controlsFit,
           dueRowSeparated: dueDateR.right <= dueTimeR.left + 1.5,
           feedbackFits: fbR.height > 40 && fbR.right <= cardRect.right + 1.5,
+          confirmBoxFits: confirmR.height > 30 && confirmR.left >= -1 && confirmR.right <= docEl.clientWidth + 1.5,
           errorBannerFits: errBannerR.height > 20 && errBannerR.right <= docEl.clientWidth + 1.5,
           statusFits: segRect.right <= cardRect.right + 1.5,
           hasPriorityHighlight: priorityItem !== null
@@ -744,8 +750,25 @@ class TaskCreateFlowIntegrationTest(IsolatedDbTestCase):
               var priorityItem = document.querySelector('.analyze-feedback-item-priority');
               assert(priorityItem !== null, '복수 과제 경고 강조 스타일 적용');
               assert(scrollCalls >= 1, '경고 표시 시 scrollIntoView 호출');
-              assertEq(document.getElementById('submit-btn').disabled, false, '경고가 있어도 저장 버튼 차단 안 함');
+              assertEq(document.getElementById('submit-btn').disabled, false, '경고가 있어도 저장 버튼 disabled 안 함');
 
+              var confirmBox = document.getElementById('submit-confirm-box');
+              var confirmCheckbox = document.getElementById('submit-confirm-checkbox');
+              assert(!confirmBox.hidden && confirmBox.classList.contains('is-important'), '중요 확인 영역 표시');
+              assert(!confirmCheckbox.checked, '초기 확인 체크 미선택');
+
+              // 확인 체크 전 제출 시 차단 및 포커스 이동 확인
+              document.getElementById('task-form').dispatchEvent(new Event('submit', { cancelable: true }));
+              await tick();
+              assertEq(
+                out.apiCalls.filter(function (c) { return c.url === '/api/tasks'; }).length,
+                0,
+                '중요 경고 미확인 시 저장 API 호출 차단'
+              );
+              assertEq(document.activeElement, confirmCheckbox, '미확인 시 확인 체크박스로 포커스 이동');
+
+              // 확인 체크 후 정상 저장 허용
+              confirmCheckbox.click();
               document.getElementById('task-form').dispatchEvent(new Event('submit', { cancelable: true }));
               await tick();
               await tick();
@@ -1062,6 +1085,7 @@ class TaskCreateFlowIntegrationTest(IsolatedDbTestCase):
                 self.assertTrue(m["controlsFit"], m)
                 self.assertTrue(m["dueRowSeparated"], m)
                 self.assertTrue(m["feedbackFits"], m)
+                self.assertTrue(m["confirmBoxFits"], m)
                 self.assertTrue(m["errorBannerFits"], m)
                 self.assertTrue(m["statusFits"], m)
                 self.assertTrue(m["hasPriorityHighlight"], m)
