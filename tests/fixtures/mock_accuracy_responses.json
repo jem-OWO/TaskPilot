@@ -1,0 +1,175 @@
+{
+  "description": "13단계-3A 오프라인 정확도 검증용 고정 Mock 응답 데이터 (실제 Gemini API 미호출)",
+  "baseline_responses": {
+    "CASE-01": {
+      "title": "다익스트라 최단 경로 구현",
+      "course_name": "컴퓨터알고리즘",
+      "due_date": "2026-12-04",
+      "due_time": "18:00",
+      "requirements": ["Python 소스코드(.py) 1개 제출", "시간복잡도 분석 보고서 PDF 첨부"],
+      "uncertain_fields": []
+    },
+    "CASE-02": {
+      "title": "4주차 정규화 연습 과제",
+      "course_name": "데이터베이스설계",
+      "due_date": "2026-12-11",
+      "due_time": null,
+      "requirements": ["3차 정규화 과정이 담긴 PDF 문서 제출", "LMS 업로드"],
+      "uncertain_fields": ["마감 시간(due_time)이 공지에 명시되지 않았습니다."]
+    },
+    "CASE-03": {
+      "title": "커널 빌드 결과 캡처 제출",
+      "course_name": "운영체제",
+      "due_date": null,
+      "due_time": "23:59",
+      "requirements": ["실습 인증 스크린샷 1장 제출"],
+      "uncertain_fields": ["정확한 마감 날짜가 추후 확정 예정으로 비워 두었습니다."]
+    },
+    "CASE-04": {
+      "title": "선형회귀 기초 보고서",
+      "course_name": "인공지능개론",
+      "due_date": null,
+      "due_time": null,
+      "requirements": ["선형회귀 모델 학습 및 결과 분석 보고서 작성 제출"],
+      "uncertain_fields": ["마감 날짜와 시간이 추후 별도 안내 예정으로 명시되지 않았습니다."]
+    },
+    "CASE-05": {
+      "title": "요구사항 인터뷰 질문지 초안",
+      "course_name": "소프트웨어공학",
+      "due_date": null,
+      "due_time": null,
+      "requirements": ["팀별 인터뷰 질문지 초안 작성", "질문 최소 5개 이상 포함"],
+      "uncertain_fields": ["'다음 수업 전까지'의 정확한 날짜와 시간을 알 수 없어 비워 두었습니다."]
+    },
+    "CASE-06": {
+      "title": "소켓 기초 실습",
+      "course_name": "컴퓨터네트워크",
+      "due_date": "2026-11-23",
+      "due_time": "18:00",
+      "requirements": ["TCP Echo 서버 소스코드(.c) 제출"],
+      "uncertain_fields": []
+    },
+    "CASE-07": {
+      "title": "HTML/CSS 포트폴리오 페이지 구현",
+      "course_name": "웹프로그래밍",
+      "due_date": null,
+      "due_time": null,
+      "requirements": ["HTML/CSS 포트폴리오 페이지 구현", "PDF 설명서 포함"],
+      "uncertain_fields": [
+        "공지에 2개의 과제가 포함되어 있습니다(팀 과제: API 명세서 PPTX 발표 자료 작성은 별도 등록 필요).",
+        "마감일 및 시간이 명시되지 않았습니다."
+      ]
+    },
+    "CASE-08": {
+      "title": "과제 A - 이진 탐색 트리 구현",
+      "course_name": "자료구조",
+      "due_date": "2026-12-08",
+      "due_time": "23:59",
+      "requirements": [".cpp 파일 제출"],
+      "uncertain_fields": [
+        "공지 내에 2건의 과제가 존재합니다. 나머지 과제(과제 B - 레드블랙 트리 보고서, 2026-12-15 14:00, .docx)는 별도 등록하세요."
+      ]
+    },
+    "CASE-09": {
+      "title": "기말 앱 프로토타입 제출",
+      "course_name": "모바일앱개발",
+      "due_date": "2026-12-18",
+      "due_time": "22:00",
+      "requirements": [
+        "APK 파일 및 소스코드 압축파일 제출",
+        "파일명 규칙: 학번_이름_FinalApp.zip 준수",
+        "한글 파일명 사용 시 감점"
+      ],
+      "uncertain_fields": []
+    },
+    "CASE-10": {
+      "title": "AI 윤리 비평 에세이",
+      "course_name": "기술작문",
+      "due_date": "2026-12-09",
+      "due_time": "18:00",
+      "requirements": [
+        "분량: A4 5매 이상 7매 이하(표지 제외)",
+        "본문 글자 크기 11pt",
+        "공백 포함 최소 3,000자 이상",
+        "PDF 파일 제출"
+      ],
+      "uncertain_fields": []
+    },
+    "CASE-11": {
+      "title": "최종 산출물 등록",
+      "course_name": "캡스톤디자인",
+      "due_date": "2026-12-20",
+      "due_time": "23:59",
+      "requirements": [
+        "GitHub 저장소에 최종 코드 Push 및 PR URL 제출",
+        "발표 PDF와 함께 LMS 과제 제출함 업로드",
+        "이메일 및 메신저 제출 인정 불가"
+      ],
+      "uncertain_fields": []
+    },
+    "CASE-12": {
+      "title": "패킷 스니퍼 분석 과제",
+      "course_name": "정보보안",
+      "due_date": "2026-12-14",
+      "due_time": "21:00",
+      "requirements": [
+        "Wireshark 캡처 분석 보고서(PDF)와 패킷 필터 스크립트(.py)를 하나의 ZIP으로 제출",
+        "지각 제출 시 1일당 20% 감점",
+        "마감 48시간 이후 추가 접수 불가",
+        "타인 코드·보고서 도용 시 0점 처리"
+      ],
+      "uncertain_fields": []
+    },
+    "CASE-13": {
+      "title": "실습 2번 자료",
+      "course_name": null,
+      "due_date": "2026-12-06",
+      "due_time": "18:00",
+      "requirements": ["작성 양식 자유"],
+      "uncertain_fields": ["수강 과목명과 구체적인 과제명이 공지에 명시되지 않았습니다."]
+    },
+    "CASE-14": {
+      "title": "파이프라인 해저드 분석 보고서",
+      "course_name": "컴퓨터구조",
+      "due_date": "2026-12-13",
+      "due_time": "23:59",
+      "requirements": ["PDF 파일로 LMS 제출"],
+      "uncertain_fields": []
+    },
+    "CASE-15": {
+      "title": "분류기 실험 결과서",
+      "course_name": "기계학습",
+      "due_date": "2026-12-05",
+      "due_time": "23:59",
+      "requirements": ["제출 파일 형식 재확인 필요(PDF 단일 파일 vs HWPX 파일 상충)"],
+      "uncertain_fields": [
+        "제목(12월 3일 18:00)과 본문(2026년 12월 5일 23:59)의 마감일 안내가 상충됩니다.",
+        "제출 파일 형식이 PDF와 HWPX로 모순되어 확인이 필요합니다."
+      ]
+    },
+    "CASE-16": {
+      "title": "과제4: SQL Injection 방어 실습",
+      "course_name": "보안프로그래밍",
+      "due_date": "2026-12-07",
+      "due_time": "15:00",
+      "requirements": ["특수문자 이스케이프 테스트 코드(.py) 제출"],
+      "uncertain_fields": []
+    },
+    "CASE-17": {
+      "title": "대규모 트래픽 처리 아키텍처 보고서",
+      "course_name": "시스템설계",
+      "due_date": "2026-12-22",
+      "due_time": "18:00",
+      "requirements": ["아키텍처 다이어그램 PNG 및 설계 보고서 PDF 제출", "분량 A4 10페이지 이내"],
+      "uncertain_fields": []
+    },
+    "CASE-18": {
+      "title": "MapReduce 실습",
+      "course_name": "분산컴퓨팅",
+      "due_date": "2026-12-02",
+      "due_time": "23:59",
+      "requirements": ["Java 소스코드(.java) 제출", "실행 로그(.txt) 제출"],
+      "uncertain_fields": []
+    }
+  }
+}

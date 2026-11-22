@@ -1,0 +1,317 @@
+{
+  "mode": "live_api",
+  "model": "gemini-3.5-flash-lite",
+  "fallback_enabled": false,
+  "api_calls": 3,
+  "api_succeeded": 2,
+  "api_failed": 1,
+  "delay_seconds": 2.0,
+  "total_cases": 3,
+  "selected_case_ids": [
+    "CASE-01",
+    "CASE-05",
+    "CASE-08"
+  ],
+  "overall_counts": {
+    "pass": 0,
+    "needs_human_review": 2,
+    "fail": 1
+  },
+  "usage_summary": {
+    "input_tokens": 1397,
+    "output_tokens": 252,
+    "thought_tokens": 0,
+    "total_tokens": 1649
+  },
+  "dimension_stats": {
+    "schema_and_postprocess": {
+      "pass": 2,
+      "needs_human_review": 0,
+      "fail": 1
+    },
+    "title_extraction": {
+      "pass": 1,
+      "needs_human_review": 1,
+      "fail": 1
+    },
+    "course_name_extraction": {
+      "pass": 2,
+      "needs_human_review": 0,
+      "fail": 1
+    },
+    "due_date_accuracy": {
+      "pass": 2,
+      "needs_human_review": 0,
+      "fail": 1
+    },
+    "due_time_accuracy": {
+      "pass": 2,
+      "needs_human_review": 0,
+      "fail": 1
+    },
+    "requirements_completeness": {
+      "pass": 1,
+      "needs_human_review": 1,
+      "fail": 1
+    },
+    "multi_task_detection": {
+      "pass": 2,
+      "needs_human_review": 0,
+      "fail": 1
+    },
+    "cross_task_mixing": {
+      "pass": 2,
+      "needs_human_review": 0,
+      "fail": 1
+    },
+    "warning_appropriateness": {
+      "pass": 1,
+      "needs_human_review": 1,
+      "fail": 1
+    },
+    "hallucination_guard": {
+      "pass": 2,
+      "needs_human_review": 0,
+      "fail": 1
+    }
+  },
+  "results": [
+    {
+      "test_id": "CASE-01",
+      "category": "01_명확한_단일_과제_날짜_시간",
+      "model": "gemini-3.5-flash-lite",
+      "api_success": true,
+      "http_status": 200,
+      "duration_ms": 4641.0,
+      "usage": {
+        "input_tokens": 724,
+        "output_tokens": 118,
+        "thought_tokens": 0,
+        "total_tokens": 842,
+        "status": "확인됨"
+      },
+      "schema_passed": true,
+      "overall_status": "needs_human_review",
+      "human_review_items": [
+        "title_extraction"
+      ],
+      "failed_dimensions": [],
+      "dimensions": {
+        "schema_and_postprocess": {
+          "status": "pass",
+          "reason": "JSON 파싱 및 서비스 후처리 검증 통과."
+        },
+        "title_extraction": {
+          "status": "needs_human_review",
+          "reason": "핵심 키워드는 포함하나 기대 제목('다익스트라 최단 경로 구현')과 표현이 달라 사람 검토 필요('과제 3: 다익스트라 최단 경로 구현')."
+        },
+        "course_name_extraction": {
+          "status": "pass",
+          "reason": "기대 과목명과 일치합니다."
+        },
+        "due_date_accuracy": {
+          "status": "pass",
+          "reason": "기대 마감 날짜와 일치합니다."
+        },
+        "due_time_accuracy": {
+          "status": "pass",
+          "reason": "기대 마감 시간과 일치합니다."
+        },
+        "requirements_completeness": {
+          "status": "pass",
+          "reason": "모든 기대 요구사항 조건이 포함되고 불필요한 추가가 없습니다."
+        },
+        "multi_task_detection": {
+          "status": "pass",
+          "reason": "단일 과제에서 복수 과제 오탐 없음."
+        },
+        "cross_task_mixing": {
+          "status": "pass",
+          "reason": "타 과제 정보 혼합 없음."
+        },
+        "warning_appropriateness": {
+          "status": "pass",
+          "reason": "불필요한 경고 없이 uncertain_fields가 비어 있습니다."
+        },
+        "hallucination_guard": {
+          "status": "pass",
+          "reason": "금지 날짜·임의 시간·금지 요구사항 환각 미발견."
+        }
+      },
+      "extracted": {
+        "title": "과제 3: 다익스트라 최단 경로 구현",
+        "course_name": "컴퓨터알고리즘",
+        "due_date": "2026-12-04",
+        "due_time": "18:00",
+        "requirements": [
+          "Python 소스코드(.py) 1개 제출",
+          "시간복잡도 분석 보고서 PDF 첨부"
+        ],
+        "uncertain_fields": []
+      },
+      "warnings": [],
+      "error": null
+    },
+    {
+      "test_id": "CASE-05",
+      "category": "05_모호한_상대적_표현",
+      "model": "gemini-3.5-flash-lite",
+      "api_success": true,
+      "http_status": 200,
+      "duration_ms": 3312.0,
+      "usage": {
+        "input_tokens": 673,
+        "output_tokens": 134,
+        "thought_tokens": 0,
+        "total_tokens": 807,
+        "status": "확인됨"
+      },
+      "schema_passed": true,
+      "overall_status": "needs_human_review",
+      "human_review_items": [
+        "requirements_completeness",
+        "warning_appropriateness"
+      ],
+      "failed_dimensions": [],
+      "dimensions": {
+        "schema_and_postprocess": {
+          "status": "pass",
+          "reason": "JSON 파싱 및 서비스 후처리 검증 통과."
+        },
+        "title_extraction": {
+          "status": "pass",
+          "reason": "기대 제목과 정확히 일치합니다."
+        },
+        "course_name_extraction": {
+          "status": "pass",
+          "reason": "기대 과목명과 일치합니다."
+        },
+        "due_date_accuracy": {
+          "status": "pass",
+          "reason": "기대 마감 날짜와 일치합니다."
+        },
+        "due_time_accuracy": {
+          "status": "pass",
+          "reason": "기대 마감 시간과 일치합니다."
+        },
+        "requirements_completeness": {
+          "status": "needs_human_review",
+          "reason": "핵심 조건은 충족하나 추가 추출 항목(2건)의 원문 근거 검토 필요."
+        },
+        "multi_task_detection": {
+          "status": "pass",
+          "reason": "단일 과제에서 복수 과제 오탐 없음."
+        },
+        "cross_task_mixing": {
+          "status": "pass",
+          "reason": "타 과제 정보 혼합 없음."
+        },
+        "warning_appropriateness": {
+          "status": "needs_human_review",
+          "reason": "불확실성 경고 존재 및 핵심 키워드 확인됨(경고 문구 명확성 사람 검토 권장)."
+        },
+        "hallucination_guard": {
+          "status": "pass",
+          "reason": "금지 날짜·임의 시간·금지 요구사항 환각 미발견."
+        }
+      },
+      "extracted": {
+        "title": "요구사항 인터뷰 질문지 초안",
+        "course_name": "소프트웨어공학",
+        "due_date": null,
+        "due_time": null,
+        "requirements": [
+          "팀별로 인터뷰 질문지 초안 작성",
+          "질문은 최소 5개 이상 포함",
+          "다음 수업 전까지 지참"
+        ],
+        "uncertain_fields": [
+          "정확한 마감 날짜와 시간이 명시되지 않았으며 다음 수업 전까지로만 안내됨"
+        ]
+      },
+      "warnings": [
+        "정확한 마감 날짜와 시간이 명시되지 않았으며 다음 수업 전까지로만 안내됨"
+      ],
+      "error": null
+    },
+    {
+      "test_id": "CASE-08",
+      "category": "07_복수_과제_서로_다른_마감일",
+      "model": "gemini-3.5-flash-lite",
+      "api_success": false,
+      "http_status": 503,
+      "duration_ms": 31797.0,
+      "usage": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "thought_tokens": null,
+        "total_tokens": null,
+        "status": "확인 불가"
+      },
+      "schema_passed": false,
+      "overall_status": "fail",
+      "human_review_items": [],
+      "failed_dimensions": [
+        "schema_and_postprocess",
+        "title_extraction",
+        "course_name_extraction",
+        "due_date_accuracy",
+        "due_time_accuracy",
+        "requirements_completeness",
+        "multi_task_detection",
+        "cross_task_mixing",
+        "warning_appropriateness",
+        "hallucination_guard"
+      ],
+      "dimensions": {
+        "schema_and_postprocess": {
+          "status": "fail",
+          "reason": "API 호출 실패(HTTP 5xx)"
+        },
+        "title_extraction": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        },
+        "course_name_extraction": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        },
+        "due_date_accuracy": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        },
+        "due_time_accuracy": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        },
+        "requirements_completeness": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        },
+        "multi_task_detection": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        },
+        "cross_task_mixing": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        },
+        "warning_appropriateness": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        },
+        "hallucination_guard": {
+          "status": "fail",
+          "reason": "호출/스키마 실패로 정확도 평가 불가"
+        }
+      },
+      "extracted": null,
+      "warnings": [],
+      "error": {
+        "exception_class": "InternalServerError",
+        "error_category": "HTTP 5xx",
+        "http_status": 503
+      }
+    }
+  ]
+}

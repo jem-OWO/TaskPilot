@@ -19,6 +19,73 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 13단계-3B-2A(API 호출 실패와 분석 품질 평가 분리)
+
+1. **구현·수정한 내용**:
+   - `scripts/evaluate_notice_accuracy.py`의 `evaluate_benchmark_record()`에서 API 호출 실패(`api_success=False`: HTTP 503, 429, `ReadTimeout` 등)와 실제 모델 응답의 JSON/스키마 검증 실패(`api_success=True` & `not schema_ok`)를 분리했습니다.
+   - API 호출 실패 시 `evaluated=False`, `overall_status="api_error"`, `schema_passed=None`, `failed_dimensions=[]`, 10개 평가 항목(`dimensions`) 전체를 `status="not_evaluated"`로 기록해 실제 모델 정확도 실패로 집계되지 않도록 했습니다.
+   - `api_success=True` 이후 JSON 파싱/스키마 검증이 실패한 경우에는 `evaluated=True`, `overall_status="fail"`, `schema_and_postprocess="fail"`, 나머지 9개 항목은 `not_evaluated`, `failed_dimensions=["schema_and_postprocess"]`로 처리합니다.
+   - `_aggregate_report()`와 `format_evaluation_summary()`에 `evaluated_cases`, `not_evaluated_cases`, `overall_counts["api_error"]`, 그리고 `dimension_stats[dim]["not_evaluated"]` 집계를 추가했습니다.
+2. **변경된 파일과 역할**:
+   - `scripts/evaluate_notice_accuracy.py`: `evaluate_benchmark_record()`, `_aggregate_report()`, `format_evaluation_summary()`의 평가 상태(`pass`/`fail`/`needs_human_review`/`not_evaluated`/`api_error`) 분리 및 집계 개선
+   - `tests/test_notice_accuracy_live_harness.py`: `test_04` 기대치(`api_error`, `not_evaluated`, `evaluated_cases`) 갱신 및 `test_05_separates_api_errors_from_analysis_quality_failures` 추가(503/429/ReadTimeout, JSON 파싱 실패, 환각 실패, `--mock`, `--output` 재조회 검증, 5건)
+3. **실행한 테스트와 결과** (실제 Gemini API 호출 `0`회):
+   - `.venv\Scripts\python.exe scripts\evaluate_notice_accuracy.py --mock`: `전체 18건 (API 성공=18, API 실패=0, 실제 평가 완료=18, 평가 불가=0) -> 평가 통과=9건, 사람 검토 필요=9건, 실제 분석 실패=0건, API 오류(평가 불가)=0건`
+   - `.venv\Scripts\python.exe -m unittest tests.test_notice_accuracy_offline tests.test_notice_accuracy_live_harness -v`: `9`건 전부 통과(오프라인 4건 + 라이브 하네스 Mock 5건)
+   - `.venv\Scripts\python.exe -m unittest discover -s tests -v`: 전체 `115`개 테스트 `OK` (`77.537s`)
+4. **현재 확인된 문제와 미해결 사항**:
+   - `13단계-3B-2A` 기준에서는 실제 Gemini API를 호출하지 않았으므로, 제한된 건수의 실제 Gemini API 파일럿 재검증은 다음 단계에서 별도로 수행해야 합니다.
+5. **다음 작업에서 진행할 항목**:
+   - 개선된 평가기(`api_error`·`not_evaluated` 분리)를 바탕으로 소규모 실제 Gemini API 정확도 파일럿 재실행 및 `pass`/`needs_human_review`/`fail` 결과 검토
+
+### 최근 작업 기록 (2026-11-22): 13단계-3B-1(실제 API 정확도 검증 실행 환경 구축)
+
+- **이번 작업에서 구현하거나 수정한 내용**
+  - [scripts/evaluate_notice_accuracy.py](file:///c:/Projects/TaskPilot/scripts/evaluate_notice_accuracy.py)에 18건 정확도 검증 데이터셋을 실제 Gemini API(`gemini-3.5-flash-lite`, Fallback 비활성 유지)로 실행할 수 있는 `--live --confirm-live-api` 실행 경로와 비용·안전 통제 장치를 추가했습니다(이번 단계에서는 실제 API를 호출하지 않음).
+  - **안전장치 및 범위 통제 옵션**:
+    - 기본 실행, `--live` 단독 실행, `--confirm-live-api` 단독 실행, `--mock`/`--validate-only`와 `--live` 충돌 실행은 API 클라이언트 초기화 전 `exit code 2`로 차단됩니다.
+    - `--case-ids`(공백/쉼표 구분, 중복 제거, 미존재 ID 차단), `--limit`(미지정 시 `--live` 기본값 `DEFAULT_LIVE_LIMIT=3`), `--delay`(기본값 `1.0`초), `--output`(결과 JSON 저장 경로, 상위 디렉터리 자동 생성)을 지원합니다.
+    - 실행 전 `validate_dataset()`과 `gemini_service.get_gemini_config()`(`GEMINI_API_KEY` 확인)를 검증하며, API 키와 원본 공지문(`raw_notice`)은 콘솔 출력·오류 기록·저장 JSON에 노출하지 않습니다.
+    - 각 사례별 결과에 `test_id`, `model`, `api_success`, `duration_ms`, `usage`(토큰), `extracted`(`title`, `course_name`, `due_date`, `due_time`, `requirements`), `warnings`, `error`(타임아웃/HTTP 상태/분류), `dimensions`/`overall_status`, `human_review_items`를 기록합니다.
+- **새로 추가하거나 변경한 파일**
+  - [scripts/evaluate_notice_accuracy.py](file:///c:/Projects/TaskPilot/scripts/evaluate_notice_accuracy.py): `--live` + `--confirm-live-api` 이중 잠금 실행 경로, `--case-ids`/`--limit`/`--delay`/`--output` 및 결과 JSON 저장·요약 추가 (`--mock`, `--validate-only` 0회 호출 보존)
+  - [tests/test_notice_accuracy_live_harness.py](file:///c:/Projects/TaskPilot/tests/test_notice_accuracy_live_harness.py): 10개 안전성·범위 통제·오류/타임아웃 기록·JSON 저장·키/원문 비노출 Mock 테스트 4개 추가
+  - [HANDOFF.md](file:///c:/Projects/TaskPilot/HANDOFF.md): 13단계-3B-1 안전장치·명령어·테스트 수(`110` → `114`) 갱신
+- **실행 명령어 및 테스트 결과**
+  - `.venv\Scripts\python.exe scripts\evaluate_notice_accuracy.py --validate-only` → `데이터셋 검증 완료: 18건 (실제 API 호출 0회)`
+  - `.venv\Scripts\python.exe scripts\evaluate_notice_accuracy.py --mock` → `전체 18건 -> 자동 통과=9건, 사람 검토 필요=9건, 실패=0건 (실제 API 호출 0회)`
+  - `.venv\Scripts\python.exe -m unittest tests.test_notice_accuracy_offline tests.test_notice_accuracy_live_harness -v` → **8개 테스트 모두 통과 (`Ran 8 tests in 0.609s` — `OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **전체 114개 테스트 모두 통과 (`Ran 114 tests in 75.375s` — `OK`)**
+- **현재 확인된 문제와 미해결 사항**
+  - 이번 단계(13단계-3B-1)는 실행 환경 및 안전장치 검증 전용으로, **실제 Gemini API 검증은 아직 수행되지 않았습니다**.
+- **다음 작업(13단계-3B-2)에서 진행할 항목**
+  - 사용자 승인 후 `.venv\Scripts\python.exe scripts\evaluate_notice_accuracy.py --live --confirm-live-api --case-ids CASE-01 ... --delay 1.0 --output <경로>` 또는 `--limit 18` 명령으로 실제 `gemini-3.5-flash-lite` 정확도 검증을 수행하고 `needs_human_review` 항목을 검토합니다.
+
+### 최근 작업 기록 (2026-11-22): 13단계-3A(AI 분석 정확도 오프라인 검증 준비)
+
+- **이번 작업에서 구현하거나 수정한 내용**
+  - 실제 Gemini API를 전혀 호출하지 않는 오프라인 공지 분석 정확도 검증 환경을 구축했습니다(기존 `services/gemini_service.py` 프롬프트·JSON Schema·기본 모델 `gemini-3.5-flash-lite`·`.env`·DB·서비스 동작은 변경하지 않음).
+  - **테스트 데이터셋 구성 (`tests/fixtures/notice_accuracy_dataset.json`, 18건)**:
+    - 실제 학생 개인정보/학교 계정 없이 가상 대학 LMS 공지 18건(`CASE-01`~`CASE-18`)을 작성했으며, 명확한 단일 과제, 날짜만/시간만/마감일 미명시, 해석 불가 상대 표현(`다음 수업 전까지`) vs 기준 시각(`2026-11-22T10:00:00+09:00`) 기반 해석 가능 표현(`내일 18:00`), 복수 과제 및 서로 다른 마감일 혼합 금지, 파일 형식·파일명 규칙, 분량/페이지/글자 수, 제출 경로·방식, 여러 문단 분산 조건, 과목·과제명 모호, 단순 수업 안내 혼재, 날짜·형식 모순, HTML/특수문자/프롬프트 인젝션·장문·게시일 vs 마감일 구분 15개 이상 유형을 포함합니다.
+  - **고정 Mock 응답 및 10개 평가 기준 오프라인 평가기 (`tests/fixtures/mock_accuracy_responses.json`, `scripts/evaluate_notice_accuracy.py`)**:
+    - 기존 `services.gemini_service` 입력·프롬프트·스키마·파싱(`parse_and_validate_result`) 및 `scripts/benchmark_models.py`의 `benchmark_model()` 실행 경로를 재사용해, 스키마 통과 여부와 별개로 과제 제목·과목명·마감 날짜·마감 시간·요구사항 누락/추가·복수 과제 감지·과제 간 정보 혼합·불확실성 경고 적절성·환각 여부·후처리 검증 10개 항목을 독립 판정합니다.
+    - 의역된 제목, 추가 요구사항 근거, 경고 문구 명확성 등 주관적 판단이 필요한 항목은 자동 `pass` 처리하지 않고 `needs_human_review`로 분리하며, 13단계-3A 단계에서는 `--mock` / `--validate-only` 외 실행을 차단(`exit code 2`)해 실 API 호출을 원천 차단합니다.
+- **새로 추가하거나 변경한 파일**
+  - [tests/fixtures/notice_accuracy_dataset.json](file:///c:/Projects/TaskPilot/tests/fixtures/notice_accuracy_dataset.json): 가상 LMS 공지 정확도 평가 데이터셋 18건(`CASE-01`~`CASE-18`)
+  - [tests/fixtures/mock_accuracy_responses.json](file:///c:/Projects/TaskPilot/tests/fixtures/mock_accuracy_responses.json): 오프라인 기준 Mock 응답 18건
+  - [scripts/evaluate_notice_accuracy.py](file:///c:/Projects/TaskPilot/scripts/evaluate_notice_accuracy.py): 데이터셋 검증·10개 기준 오프라인 정확도 평가 도구(`--validate-only`, `--mock`, `--json`)
+  - [tests/test_notice_accuracy_offline.py](file:///c:/Projects/TaskPilot/tests/test_notice_accuracy_offline.py): 데이터셋 무결성·API 0회 호출·환각/혼합/경고 누락 실패 판정·주관적 항목 `needs_human_review` 분리 검증 테스트 4개
+  - [HANDOFF.md](file:///c:/Projects/TaskPilot/HANDOFF.md): 13단계-3A 준비 내역·평가 기준·실행 명령어·테스트 수(`106` → `110`) 갱신
+- **실행 명령어 및 테스트 결과**
+  - `.venv\Scripts\python.exe scripts\evaluate_notice_accuracy.py --validate-only` → `데이터셋 검증 완료: 18건 (중복 ID 없음, 실제 API 호출 0회)`
+  - `.venv\Scripts\python.exe scripts\evaluate_notice_accuracy.py --mock` → `실제 API 호출: 0회 | 전체 18건 -> 자동 통과=9건, 사람 검토 필요=9건, 실패=0건`
+  - `.venv\Scripts\python.exe -m unittest tests.test_notice_accuracy_offline -v` → **4개 테스트 모두 통과 (`Ran 4 tests in 0.052s` — `OK`)**
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` → **전체 110개 테스트 모두 통과 (`Ran 110 tests in 75.349s` — `OK`)**
+- **현재 확인된 문제와 미해결 사항**
+  - 이번 단계(13단계-3A)는 오프라인 검증 환경 준비 전용으로, **실제 Gemini API를 호출한 정확도 검증은 아직 수행되지 않았습니다**.
+- **다음 작업(13단계-3B)에서 진행할 항목**
+  - 사용자 승인 후 `.env`의 `GEMINI_API_KEY`와 현재 운영 모델(`gemini-3.5-flash-lite`)을 대상으로 `notice_accuracy_dataset.json` 18건 실제 API 호출(토큰·비용 예산 고려), `evaluate_notice_accuracy` 10개 기준 실측 평가 및 `needs_human_review` 항목 사람 검토를 수행하고, 프롬프트/후처리 보완 필요 여부를 판단합니다.
+
 ### 최근 작업 기록 (2026-11-22): 13단계-2차(과제 등록 경계 조건 및 사용성 심화 검증)
 
 - **이번 작업에서 구현하거나 수정한 내용**
@@ -431,6 +498,11 @@
 | [db.py](file:///c:/Projects/TaskPilot/db.py)                                                         | SQLite 연결, 테이블 생성(`tasks`, `checklists`), 과제·체크리스트 CRUD와 입력 검증(제목, 상태, `YYYY-MM-DD HH:MM` 마감일, `content`/`is_done`) |
 | [services/gemini_service.py](file:///c:/Projects/TaskPilot/services/gemini_service.py)               | Gemini 공지 분석(기본 모델 `gemini-3.5-flash-lite`). 프롬프트(10가지 원칙), JSON 스키마, 재시도 설정(`HttpOptions`), 응답 검증, 오류 분류, API 키 마스킹, 안전 진단 로깅 |
 | [scripts/benchmark_models.py](file:///c:/Projects/TaskPilot/scripts/benchmark_models.py)             | 독립 Gemini 모델 호환성·응답 시간·스키마·추출 상세·Usage 토큰 비교 CLI (기본 3.8-flash/3.5-flash-lite, `--models`/`--include-3-6-flash`/`--thinking-level`, Gemini 4 opt-in) |
+| [scripts/evaluate_notice_accuracy.py](file:///c:/Projects/TaskPilot/scripts/evaluate_notice_accuracy.py) | 18건 공지 정확도 검증기(`--validate-only`, `--mock`, `--live --confirm-live-api`, `--case-ids`/`--limit`/`--delay`/`--output`) |
+| [tests/fixtures/notice_accuracy_dataset.json](file:///c:/Projects/TaskPilot/tests/fixtures/notice_accuracy_dataset.json) | 15개 이상 공지 유형(18건)의 가상 대학 LMS 공지 정확도 평가 데이터셋 |
+| [tests/fixtures/mock_accuracy_responses.json](file:///c:/Projects/TaskPilot/tests/fixtures/mock_accuracy_responses.json) | 오프라인 정확도 검증용 고정 Mock 응답 데이터셋 |
+| [tests/test_notice_accuracy_offline.py](file:///c:/Projects/TaskPilot/tests/test_notice_accuracy_offline.py) | 오프라인 정확도 데이터셋 무결성·환각/혼합/경고 실패 탐지·API 0회 호출 검증 테스트 4개 |
+| [tests/test_notice_accuracy_live_harness.py](file:///c:/Projects/TaskPilot/tests/test_notice_accuracy_live_harness.py) | 실제 API 실행 모드 이중 잠금·`--case-ids`/`--limit`/`--delay`·오류/타임아웃 기록·JSON 저장 안전성 테스트 4개 |
 | [tests/test_gemini_service.py](file:///c:/Projects/TaskPilot/tests/test_gemini_service.py)           | 가짜 응답(Mock)을 쓰는 Gemini 테스트 22개, CRUD 회귀 테스트 1개, 실제 호출 테스트(`--live`)                             |
 | [tests/test_benchmark_models.py](file:///c:/Projects/TaskPilot/tests/test_benchmark_models.py)       | 모델 비교 도구 선택·3.6-flash·3.1-flash-lite·Thinking 수준·출력/Usage·Dry-run·과금 안전장치 Mock 테스트 11개            |
 | [tests/test_checklist_api.py](file:///c:/Projects/TaskPilot/tests/test_checklist_api.py)             | 체크리스트 DB 단위 테스트 9개 및 Flask API 통합·소속 검증·Cascade·대용량 ID 차단 테스트 5개                            |
@@ -477,7 +549,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 106 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 115 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 
