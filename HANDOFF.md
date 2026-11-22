@@ -19,6 +19,18 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-22): 11단계-3차(과제 삭제 기능 검증 및 테스트 보강)
+
+- **이번 작업에서 구현하거나 수정한 내용:**
+  - `templates/task_detail.html`(`#delete-open-btn`, `#delete-modal-backdrop`, `#delete-modal`), `static/js/task_detail.js`(`openDeleteModal()`, `closeDeleteModal()`, `handleDeleteConfirm()`, `Escape`/배경 클릭/포커스 트랩, `isDeleting` + `syncControlLocks()`), `app.py`(`DELETE /api/tasks/<int:task_id>`), `db.py`(`delete_task()` + `PRAGMA foreign_keys = ON` + `checklists.task_id ON DELETE CASCADE`)의 기존 삭제 구현을 점검해 코드 수정 없이 요구사항 충족 확인
+  - `tests/test_task_detail_delete.py` 신규 작성(4개 테스트): 삭제 모달 열기·XSS 방지·취소/`Escape`/배경 클릭 닫기·실패 후 재진입 오류 초기화(`test_01`), 삭제 확인 `DELETE` 요청·`?from=tasks`/`/` 리다이렉트·실제 DB `ON DELETE CASCADE` 및 타 과제·체크리스트 무결성·404 처리(`test_02`), API 오류 시 모달 유지 및 재시도·삭제 중 모든 컨트롤 잠금·중복 요청 차단·성공 후 잠금 유지(`test_03`), `1440×900`/`390×844` 실제 CSS 환경 모달 배치/오류/로딩 UI(`test_04`) 검증
+- **변경된 파일과 각 파일의 역할:**
+  - `tests/test_task_detail_delete.py`: 과제 상세 삭제 확인 모달·실제 삭제·Cascade 무결성·오류·잠금·데스크톱/모바일 UI 테스트 4개 추가
+  - `HANDOFF.md`: 11단계-3차 검증·테스트 내역 및 전체 테스트 수(`73` -> `77`) 갱신
+- **실행한 테스트와 통과·실패 결과:**
+  - `.venv\Scripts\python.exe -m unittest tests.test_task_detail_delete -v` -> `Ran 4 tests in 3.700s` -> `OK`
+  - `.venv\Scripts\python.exe -m unittest discover -s tests -v` -> `Ran 77 tests in 21.273s` -> `OK` (실패 0, 오류 0, 스킵 0; `--live` 실제 API 호출 제외)
+
 ### 최근 작업 기록 (2026-11-22): 11단계-2차(과제 상태 변경 기능 검증 및 테스트 보강)
 
 - **이번 작업에서 구현하거나 수정한 내용:**
@@ -289,6 +301,7 @@
 | [tests/test_pages_navigation.py](file:///c:/Projects/TaskPilot/tests/test_pages_navigation.py)       | 페이지 라우트(`/`, `/tasks`, `/tasks/new`, `/tasks/<id>`) 및 하단 내비게이션 탭 활성/비활성 테스트 2개                  |
 | [tests/test_tasks_logic.py](file:///c:/Projects/TaskPilot/tests/test_tasks_logic.py)                 | 전체 과제 JS 검색·상태 필터·정렬·집계·긴급도 순수 로직 및 `/api/tasks` 스키마 호환성 테스트 2개                         |
 | [tests/test_tasks_page_ui.py](file:///c:/Projects/TaskPilot/tests/test_tasks_page_ui.py)             | 전체 과제 UI 로딩/오류/재시도·검색/필터/정렬·빈 상태·모바일 레이아웃·회귀 테스트 4개                                    |
+| [tests/test_task_detail_delete.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_delete.py)     | 과제 상세 삭제 확인 모달·Cascade 무결성·오류 재시도·잠금·1440/390px 모달 UI 테스트 4개                               |
 | [tests/test_task_detail_edit.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_edit.py)         | 과제 상세 수정 모드 진입·취소·4필드 부분 저장·유효성·중복 방지·오류 복구·XSS·1440/390px 레이아웃 테스트 4개         |
 | [tests/test_task_detail_status.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_status.py)     | 과제 상세 3종 상태 전환·DB 영속성·오류 복구·중복 차단·상호 잠금·1440/390px 상태 UI 테스트 4개                       |
 | [tests/test_task_detail_return_path.py](file:///c:/Projects/TaskPilot/tests/test_task_detail_return_path.py) | 과제 상세 페이지 복귀 경로(`?from=dashboard|tasks`), Open Redirect 차단, 수정·상태 변경 후 복귀 유지 테스트 4개        |
@@ -323,7 +336,7 @@
 - 회귀 테스트는 임시 DB에서 실행되어 실제 `database.db`를 건드리지 않고, 29개 시나리오가 통과합니다.
 - 테스트 구조에 개선할 점이 한 가지 있습니다.
   - 29개 시나리오가 **테스트 하나**에 묶여 있어, 실패하면 어느 시나리오인지 바로 알기 어렵습니다. (기존의 `test_01` 실행 순서 의존 문제는 `IsolatedDbTestCase` 도입으로 해결됨)
-- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 73 tests ... OK`입니다.
+- `.venv\Scripts\python.exe -m unittest discover -s tests -v` 실행 결과는 `Ran 77 tests ... OK`입니다.
 
 ### 5. 미구현 항목과 정리할 점
 
