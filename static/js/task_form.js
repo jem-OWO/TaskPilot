@@ -86,6 +86,8 @@
   var analyzeBtn = document.getElementById('analyze-btn');
   var analyzeLabel = document.getElementById('analyze-label');
   var analyzeFeedback = document.getElementById('analyze-feedback');
+  var analyzeProgress = document.getElementById('analyze-progress');
+  var analyzeCancelBtn = document.getElementById('analyze-cancel-btn');
   var banner = document.getElementById('form-error');
   var counter = document.getElementById('title-counter');
   var requirementsField = document.getElementById('requirements');
@@ -102,6 +104,32 @@
   var isAnalyzing = false;
   var analyzeRequestSeq = 0;
   var requiresImportantConfirm = false;
+
+  // 진행 중인 분석 1건의 소유권 객체({ id, controller, startedAt, stageIndex, progressTimer }).
+  // 요청 완료·취소·대체 시 null이 되며, 이전 요청의 응답/finally는 이 객체와 일치할 때만 UI를 바꿉니다.
+  var activeAnalysis = null;
+  var isReanalyzeCooldown = false;
+  var reanalyzeCooldownTimer = null;
+
+  // 진행 안내: 실제 요청 시작 시각(performance.now) 기준 경과 시간으로 단계를 결정합니다.
+  var ANALYZE_PROGRESS_STAGES = [
+    { at: 0, key: 'start', text: 'AI가 공지를 분석하고 있습니다. 잠시만 기다려 주세요.' },
+    { at: 10000, key: 'slow', text: '분석이 계속 진행 중입니다. 시간이 조금 더 걸릴 수 있어요.' },
+    {
+      at: 30000,
+      key: 'long',
+      text: '분석에 시간이 걸리고 있습니다. 서버 응답을 최대 약 45초까지 기다리며, 원하면 \'분석 취소\'로 대기를 멈출 수 있습니다.'
+    }
+  ];
+  var REANALYZE_COOLDOWN_MS = 3000;
+  var CANCEL_NOTICE_TITLE = '화면에서의 대기만 취소했습니다. 이미 전송된 요청은 서버에서 최대 45초 안에 종료되며, 그동안 다시 분석하면 API 사용량이 늘 수 있습니다.';
+  var CANCEL_NOTICE_COOLDOWN_HINT = '중복 요청을 줄이기 위해 3초 후에 다시 분석할 수 있습니다.';
+
+  function nowMs() {
+    return typeof performance !== 'undefined' && performance && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
 
   function el(name) { return document.getElementById(name); }
 
@@ -330,31 +358,153 @@
     }
   }
 
-  function setSubmitting(value) {
-    isSubmitting = value;
-    submitBtn.disabled = value || isAnalyzing;
-    submitBtn.setAttribute('aria-busy', value ? 'true' : 'false');
-    submitLabel.textContent = value ? '등록 중...' : '과제 등록하기';
-    if (analyzeBtn) {
-      analyzeBtn.disabled = value || isAnalyzing;
-    }
+  // 분석/제출/재분석 제한 상태를 버튼·체크박스에 일괄 반영합니다.
+  // 재분석 제한(쿨다운)은 disabled 대신 aria-disabled를 써서 키보드 포커스를 잃지 않게 합니다.
+  function syncBusyState() {
+    var busy = isAnalyzing || isSubmitting;
+    submitBtn.disabled = busy;
     if (submitConfirmCheckbox) {
-      submitConfirmCheckbox.disabled = value || isAnalyzing;
+      submitConfirmCheckbox.disabled = busy;
+    }
+    if (analyzeBtn) {
+      analyzeBtn.disabled = busy;
+      analyzeBtn.setAttribute('aria-busy', isAnalyzing ? 'true' : 'false');
+      if (isReanalyzeCooldown && !busy) {
+        analyzeBtn.setAttribute('aria-disabled', 'true');
+      } else {
+        analyzeBtn.removeAttribute('aria-disabled');
+      }
+    }
+    if (analyzeLabel) {
+      analyzeLabel.textContent = isAnalyzing
+        ? 'AI 분석 중...'
+        : (isReanalyzeCooldown ? '잠시 후 다시 분석 가능' : 'AI로 공지 분석');
+    }
+    if (analyzeCancelBtn) {
+      analyzeCancelBtn.hidden = !isAnalyzing;
     }
   }
 
+  function setSubmitting(value) {
+    isSubmitting = value;
+    submitBtn.setAttribute('aria-busy', value ? 'true' : 'false');
+    submitLabel.textContent = value ? '등록 중...' : '과제 등록하기';
+    syncBusyState();
+  }
+
+  // 취소 버튼이 숨겨지며 포커스를 잃지 않도록 분석 버튼으로 옮깁니다.
   function setAnalyzing(value) {
+    var cancelHadFocus = Boolean(analyzeCancelBtn) && document.activeElement === analyzeCancelBtn;
     isAnalyzing = value;
-    if (analyzeBtn) {
-      analyzeBtn.disabled = value || isSubmitting;
-      analyzeBtn.setAttribute('aria-busy', value ? 'true' : 'false');
+    syncBusyState();
+    if (cancelHadFocus && !value && analyzeBtn && !analyzeBtn.disabled) {
+      analyzeBtn.focus();
     }
-    if (analyzeLabel) {
-      analyzeLabel.textContent = value ? 'AI 분석 중...' : 'AI로 공지 분석';
+  }
+
+  function clearAnalyzeProgress() {
+    if (!analyzeProgress) return;
+    analyzeProgress.textContent = '';
+    analyzeProgress.removeAttribute('data-stage');
+    analyzeProgress.classList.remove('is-active');
+  }
+
+  function clearAnalysisTimers(analysis) {
+    if (analysis && analysis.progressTimer !== null) {
+      clearTimeout(analysis.progressTimer);
+      analysis.progressTimer = null;
     }
-    submitBtn.disabled = value || isSubmitting;
-    if (submitConfirmCheckbox) {
-      submitConfirmCheckbox.disabled = value || isSubmitting;
+  }
+
+  function isCurrentAnalysis(analysis) {
+    return Boolean(analysis) && activeAnalysis === analysis && analysis.id === analyzeRequestSeq;
+  }
+
+  // 요청 시작 시각 대비 경과 시간으로 안내 단계를 정하고 다음 단계 타이머를 예약합니다.
+  // 타이머가 늦게 실행돼도(백그라운드 탭 등) 경과 시간 기준이므로 올바른 단계가 표시됩니다.
+  function updateAnalyzeProgress(analysis) {
+    if (!isCurrentAnalysis(analysis) || !analyzeProgress) return;
+    analysis.progressTimer = null;
+
+    var elapsed = nowMs() - analysis.startedAt;
+    var stageIndex = 0;
+    for (var i = 0; i < ANALYZE_PROGRESS_STAGES.length; i += 1) {
+      if (elapsed >= ANALYZE_PROGRESS_STAGES[i].at) stageIndex = i;
+    }
+    if (stageIndex !== analysis.stageIndex) {
+      analysis.stageIndex = stageIndex;
+      var stage = ANALYZE_PROGRESS_STAGES[stageIndex];
+      analyzeProgress.textContent = stage.text;
+      analyzeProgress.setAttribute('data-stage', stage.key);
+      analyzeProgress.classList.add('is-active');
+    }
+
+    var next = ANALYZE_PROGRESS_STAGES[stageIndex + 1];
+    if (next) {
+      analysis.progressTimer = setTimeout(function () {
+        updateAnalyzeProgress(analysis);
+      }, Math.max(0, Math.ceil(next.at - elapsed)));
+    }
+  }
+
+  // 요청이 정상 종료(성공·실패·원문 변경)되었을 때: 진행 상태와 타이머를 모두 정리합니다.
+  function finishAnalysis(analysis) {
+    if (!isCurrentAnalysis(analysis)) return;
+    activeAnalysis = null;
+    clearAnalysisTimers(analysis);
+    clearAnalyzeProgress();
+    setAnalyzing(false);
+  }
+
+  function endReanalyzeCooldown() {
+    if (reanalyzeCooldownTimer !== null) {
+      clearTimeout(reanalyzeCooldownTimer);
+      reanalyzeCooldownTimer = null;
+    }
+    if (isReanalyzeCooldown) {
+      isReanalyzeCooldown = false;
+      syncBusyState();
+    }
+  }
+
+  function startReanalyzeCooldown() {
+    endReanalyzeCooldown();
+    isReanalyzeCooldown = true;
+    var timer = setTimeout(function () {
+      if (reanalyzeCooldownTimer !== timer) return;  // 이미 정리되었거나 다른 제한으로 대체됨
+      reanalyzeCooldownTimer = null;
+      isReanalyzeCooldown = false;
+      syncBusyState();
+    }, REANALYZE_COOLDOWN_MS);
+    reanalyzeCooldownTimer = timer;
+  }
+
+  // 사용자 취소: 브라우저 측 대기만 중단합니다(서버의 Gemini 호출 중단은 보장되지 않음).
+  // 시퀀스를 올려 이후 도착하는 이전 응답·finally가 UI에 영향을 주지 못하게 합니다.
+  function cancelAnalysis() {
+    var analysis = activeAnalysis;
+    if (!isCurrentAnalysis(analysis)) return;
+
+    analyzeRequestSeq += 1;
+    activeAnalysis = null;
+    clearAnalysisTimers(analysis);
+    clearAnalyzeProgress();
+    clearSubmitConfirm();
+
+    var cancelHadFocus = Boolean(analyzeCancelBtn) && document.activeElement === analyzeCancelBtn;
+    isAnalyzing = false;
+    startReanalyzeCooldown();
+    syncBusyState();
+    if (cancelHadFocus && analyzeBtn) {
+      analyzeBtn.focus();
+    }
+
+    renderAnalyzeFeedback('info', CANCEL_NOTICE_TITLE, [CANCEL_NOTICE_COOLDOWN_HINT]);
+
+    if (analysis.controller) {
+      try {
+        analysis.controller.abort();
+      } catch (e) { /* abort 실패는 화면 상태에 영향 없음 */ }
     }
   }
 
@@ -445,7 +595,8 @@
   // AI 공지 분석 버튼 클릭
   if (analyzeBtn) {
     analyzeBtn.addEventListener('click', async function () {
-      if (isAnalyzing || isSubmitting) return;
+      // 재분석 제한(취소 후 3초)은 UI 클릭만 제어하며, 서버에서 실행 중인 이전 요청을 막지는 않습니다.
+      if (isAnalyzing || isSubmitting || isReanalyzeCooldown) return;
 
       var check = utils.validateNoticeInput(el('raw_notice').value);
       if (check.error) {
@@ -457,12 +608,28 @@
 
       var requestId = ++analyzeRequestSeq;
       var requestedNotice = check.value;
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var analysis = {
+        id: requestId,
+        controller: controller,
+        startedAt: nowMs(),
+        stageIndex: -1,
+        progressTimer: null
+      };
+      activeAnalysis = analysis;
+      endReanalyzeCooldown();
       clearAnalyzeFeedback();
       clearSubmitConfirm();
       setAnalyzing(true);
+      updateAnalyzeProgress(analysis);
       try {
-        var analysisData = await api.analyzeNotice(requestedNotice);
-        if (requestId !== analyzeRequestSeq || el('raw_notice').value !== requestedNotice) {
+        var analysisData = await api.analyzeNotice(requestedNotice, {
+          signal: controller ? controller.signal : undefined
+        });
+        // 취소되었거나 새 요청으로 대체된 이전 요청의 응답은 UI 변경 없이 조용히 버립니다.
+        if (!isCurrentAnalysis(analysis)) return;
+        // 이 요청이 여전히 유효하지만 분석 중 원문이 바뀐 경우에만 변경 경고를 표시합니다.
+        if (el('raw_notice').value !== requestedNotice) {
           renderAnalyzeFeedback(
             'warning',
             '분석 중 공지 원문이 변경되어 이전 분석 결과를 반영하지 않았습니다. 변경된 내용으로 다시 분석해 주세요.',
@@ -473,18 +640,23 @@
         }
         applyAnalysisToForm(analysisData);
       } catch (e) {
-        if (requestId !== analyzeRequestSeq) return;
+        if (!isCurrentAnalysis(analysis)) return;
+        // 사용자 취소(AbortError)는 네트워크/AI 오류가 아니므로 오류 메시지로 표시하지 않습니다.
+        if (api.isAbortError(e)) return;
         var msg = e && e.message
           ? e.message
           : 'AI 공지 분석에 실패했습니다. 잠시 후 다시 시도해 주세요.';
         renderAnalyzeFeedback('error', msg, []);
         clearSubmitConfirm();
       } finally {
-        if (requestId === analyzeRequestSeq) {
-          setAnalyzing(false);
-        }
+        // 내가 소유한 요청일 때만 정리합니다(취소 후 새 요청이 시작됐다면 아무것도 건드리지 않음).
+        finishAnalysis(analysis);
       }
     });
+  }
+
+  if (analyzeCancelBtn) {
+    analyzeCancelBtn.addEventListener('click', cancelAnalysis);
   }
 
   form.addEventListener('submit', async function (event) {

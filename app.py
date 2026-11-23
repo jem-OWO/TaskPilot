@@ -272,13 +272,28 @@ def api_analyze_notice():
         raw_notice = _parse_analyze_payload()
         result = analyze_notice(raw_notice)
     except ValueError as e:
-        return jsonify({"success": False, "error": str(e)}), 400
+        return jsonify(
+            {"success": False, "error": str(e), "code": "invalid_input", "retryable": False}
+        ), 400
     except GeminiServiceError as e:
         safe_msg = sanitize_error_message(
             e.message,
             os.environ.get("GEMINI_API_KEY"),
         )
-        return jsonify({"success": False, "error": safe_msg}), e.status_code
+        # 기존 `error` 문자열·HTTP 상태코드는 유지하고 구조화 필드만 추가합니다.
+        # retryable: 사용자가 잠시 후 같은 요청을 다시 제출하면 성공할 가능성이 있는지(자동 재시도 여부와 무관)
+        # attempts: 서비스가 Gemini SDK 호출을 시작한 횟수(클라이언트 생성 중 끝난 경우 0)
+        body = {
+            "success": False,
+            "error": safe_msg,
+            "code": e.code,
+            "retryable": e.retryable,
+            "attempts": e.attempts,
+            "elapsed_seconds": e.elapsed_seconds,
+        }
+        if e.retry_after_seconds is not None:
+            body["retry_after_seconds"] = e.retry_after_seconds
+        return jsonify(body), e.status_code
     return jsonify({"success": True, "data": result}), 200
 
 

@@ -11,10 +11,10 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import db
-from tests.support import IsolatedDbTestCase, app_module
+from tests.support import IsolatedDbTestCase, app_module, fake_async_client
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 UTILS_JS_PATH = PROJECT_ROOT / "static" / "js" / "utils.js"
@@ -364,8 +364,8 @@ class TaskCreateFlowIntegrationTest(IsolatedDbTestCase):
 
     def _analyze_via_real_flask(self, raw_notice: str, fake_gemini_payload: dict) -> dict:
         """외부 Gemini API 호출 없이 실제 Flask /api/ai/analyze-notice 및 gemini_service 파이프라인을 실행합니다."""
-        mock_genai = MagicMock()
-        mock_genai.interactions.create.return_value = _make_fake_interaction(fake_gemini_payload)
+        mock_genai = fake_async_client()
+        mock_genai.aio.interactions.create.return_value = _make_fake_interaction(fake_gemini_payload)
 
         with patch.dict(
             os.environ,
@@ -374,7 +374,7 @@ class TaskCreateFlowIntegrationTest(IsolatedDbTestCase):
             resp = self.client.post("/api/ai/analyze-notice", json={"raw_notice": raw_notice})
 
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
-        mock_genai.interactions.create.assert_called_once()
+        mock_genai.aio.interactions.create.assert_called_once()
         body = resp.get_json()
         self.assertTrue(body["success"])
         return body

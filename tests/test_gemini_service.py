@@ -19,14 +19,14 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from services import gemini_service  # noqa: E402
-from tests.support import IsolatedDbTestCase, app_module  # noqa: E402
+from tests.support import IsolatedDbTestCase, app_module, fake_async_client  # noqa: E402
 
 
 def _make_interaction(payload_dict: dict) -> SimpleNamespace:
@@ -35,6 +35,19 @@ def _make_interaction(payload_dict: dict) -> SimpleNamespace:
         output_text=text,
         steps=[{"type": "model_output", "content": [{"type": "text", "text": text}]}],
     )
+
+
+class OffsetClock:
+    """`loop.time()`에 오프셋을 더한 가짜 Deadline 시계. 실제로 기다리지 않고 경과 시간을 시뮬레이션합니다.
+
+    `services.gemini_service._make_clock`을 이 객체로 교체해 사용합니다(운영에서는 `loop.time` 그대로).
+    """
+
+    def __init__(self) -> None:
+        self.offset = 0.0
+
+    def __call__(self, loop):
+        return lambda: loop.time() + self.offset
 
 
 SAMPLE_ANALYSIS = {
@@ -56,11 +69,15 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.client = app_module.app.test_client()
+        # 서비스 정책의 재시도 백오프 대기를 실제로 기다리지 않고 호출 인자만 기록
+        sleep_patch = patch("services.gemini_service._async_sleep", new=AsyncMock())
+        self.sleep_mock = sleep_patch.start()
+        self.addCleanup(sleep_patch.stop)
 
     def test_01_normal_notice_analysis(self) -> None:
         """정상 공지 분석 결과 반환 및 Interactions API 호출 구조 검증."""
-        mock_genai = MagicMock()
-        mock_genai.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        mock_genai = fake_async_client()
+        mock_genai.aio.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
 
         with patch.dict(
             os.environ,
@@ -78,7 +95,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertTrue(body["success"])
         self.assertEqual(body["data"], SAMPLE_ANALYSIS)
 
-        kwargs = mock_genai.interactions.create.call_args.kwargs
+        kwargs = mock_genai.aio.interactions.create.call_args.kwargs
         self.assertEqual(kwargs["model"], "gemini-3.5-flash-lite")
         self.assertEqual(
             kwargs["response_format"],
@@ -90,7 +107,9 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         )
         # 최신 Interactions API에서 제거된 최상위 response_mime_type은 전달하지 않아야 함
         self.assertNotIn("response_mime_type", kwargs)
-        self.assertEqual(kwargs["timeout"], 30)
+        # 호출별 timeout 인자는 클라이언트의 connect/read 설정을 통째로 덮어쓰므로 전달하지 않아야 함
+        # (timeout은 build_http_options()의 client_args로만 지정)
+        self.assertNotIn("timeout", kwargs)
         self.assertIn("Asia/Seoul", kwargs["system_instruction"])
         self.assertIn("<raw_notice>", kwargs["input"])
 
@@ -105,8 +124,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
             "due_time": None,
             "uncertain_fields": ["마감 날짜가 공지에 명시되지 않음"],
         }
-        mock_genai = MagicMock()
-        mock_genai.interactions.create.return_value = _make_interaction(payload)
+        mock_genai = fake_async_client()
+        mock_genai.aio.interactions.create.return_value = _make_interaction(payload)
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test_key"}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -129,8 +148,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
             "due_time": None,
             "uncertain_fields": ["마감 시간이 명시되지 않음"],
         }
-        mock_genai = MagicMock()
-        mock_genai.interactions.create.return_value = _make_interaction(payload)
+        mock_genai = fake_async_client()
+        mock_genai.aio.interactions.create.return_value = _make_interaction(payload)
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test_key"}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -148,8 +167,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
     def test_04_notice_without_course_name(self) -> None:
         """과목명이 없는 공지 분석 시 course_name=null 반환."""
         payload = {**SAMPLE_ANALYSIS, "course_name": None}
-        mock_genai = MagicMock()
-        mock_genai.interactions.create.return_value = _make_interaction(payload)
+        mock_genai = fake_async_client()
+        mock_genai.aio.interactions.create.return_value = _make_interaction(payload)
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test_key"}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -200,8 +219,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
     def test_07_notice_length_limit_20000(self) -> None:
         """20,000자 이하는 허용하고 20,001자 이상은 거부 (HTTP 400)."""
-        mock_genai = MagicMock()
-        mock_genai.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        mock_genai = fake_async_client()
+        mock_genai.aio.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test_key"}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -228,7 +247,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
     def test_09_gemini_call_failures_and_key_redaction(self) -> None:
         """Gemini 호출 실패 시 429/503/504/502 구분 및 API 키·원본 예외 비노출 검증."""
-        mock_genai = MagicMock()
+        mock_genai = fake_async_client()
 
         class FakeRateLimitError(Exception):
             status_code = 429
@@ -246,7 +265,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         secret = "my_super_secret_api_key_99999"
 
         # 1) HTTP 429 Rate Limit
-        mock_genai.interactions.create.side_effect = FakeRateLimitError(
+        mock_genai.aio.interactions.create.side_effect = FakeRateLimitError(
             f"429 RESOURCE_EXHAUSTED for key {secret}"
         )
         with patch.dict(os.environ, {"GEMINI_API_KEY": secret}), patch(
@@ -260,7 +279,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertNotIn(secret, json.dumps(r_429.get_json()))
 
         # 2) HTTP 503 Service Unavailable (High demand / Overloaded)
-        mock_genai.interactions.create.side_effect = FakeServiceUnavailableError(
+        mock_genai.aio.interactions.create.side_effect = FakeServiceUnavailableError(
             f"503 gemini-3.8-flash is currently experiencing high demand (key={secret}, AIzaSyDummyKey1234567890)"
         )
         with patch.dict(os.environ, {"GEMINI_API_KEY": secret}), patch(
@@ -283,7 +302,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         # 3) Timeout (APITimeoutError / ReadTimeout -> HTTP 504)
         timeout_exc = FakeAPITimeoutError(f"Request timed out with key {secret}")
         timeout_exc.__cause__ = FakeReadTimeout("The read operation timed out")
-        mock_genai.interactions.create.side_effect = timeout_exc
+        mock_genai.aio.interactions.create.side_effect = timeout_exc
         with patch.dict(os.environ, {"GEMINI_API_KEY": secret}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
         ):
@@ -296,7 +315,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertNotIn(secret, json.dumps(body_504))
 
         # 4) 기타 일반 API 오류 (HTTP 500 / RuntimeError -> HTTP 502)
-        mock_genai.interactions.create.side_effect = RuntimeError(
+        mock_genai.aio.interactions.create.side_effect = RuntimeError(
             f"Upstream failure with {secret} and AIzaSyDummyKey1234567890"
         )
         with patch.dict(os.environ, {"GEMINI_API_KEY": secret}), patch(
@@ -311,7 +330,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
     def test_10_malformed_analysis_results_return_502(self) -> None:
         """잘못된 모델 응답(비-JSON, 필수 필드 누락, 형식 불일치) 처리 (HTTP 502)."""
-        mock_genai = MagicMock()
+        mock_genai = fake_async_client()
         bad_interactions = [
             SimpleNamespace(output_text="", steps=[]),
             SimpleNamespace(output_text="not a json object", steps=[]),
@@ -332,7 +351,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         ]
         for bad in bad_interactions:
             with self.subTest(bad=bad):
-                mock_genai.interactions.create.return_value = bad
+                mock_genai.aio.interactions.create.return_value = bad
                 with patch.dict(os.environ, {"GEMINI_API_KEY": "test_key"}), patch(
                     "services.gemini_service.get_gemini_client", return_value=mock_genai
                 ):
@@ -390,8 +409,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
                 with self.assertRaises(gemini_service.GeminiResponseError):
                     gemini_service.parse_and_validate_result(raw_json)
 
-                mock_genai = MagicMock()
-                mock_genai.interactions.create.return_value = _make_interaction(payload)
+                mock_genai = fake_async_client()
+                mock_genai.aio.interactions.create.return_value = _make_interaction(payload)
                 with patch.dict(os.environ, {"GEMINI_API_KEY": "test_key"}), patch(
                     "services.gemini_service.get_gemini_client", return_value=mock_genai
                 ):
@@ -402,26 +421,35 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
                 self.assertFalse(res.get_json()["success"])
 
     def test_13_sdk_retry_options_compatibility(self) -> None:
-        """설치된 google-genai SDK 공개 API(HttpOptions, HttpRetryOptions) 재시도 설정 호환성 검증."""
+        """SDK 내부 재시도 비활성(attempts=1)과 httpx timeout 설정(동기·비동기 모두) 검증 (네트워크 호출 없음)."""
         from google.genai import types
 
+        self.assertEqual(gemini_service.GEMINI_MAX_ATTEMPTS, 1)
         http_options = gemini_service.build_http_options()
         self.assertIsInstance(http_options, types.HttpOptions)
         self.assertIsInstance(http_options.retry_options, types.HttpRetryOptions)
-        self.assertEqual(
-            http_options.retry_options.attempts,
-            gemini_service.GEMINI_MAX_ATTEMPTS,
+        self.assertEqual(http_options.retry_options.attempts, 1)
+        expected_timeout = (
+            float(gemini_service.GEMINI_CONNECT_TIMEOUT_SECONDS),
+            float(gemini_service.GEMINI_TIMEOUT_SECONDS),
+            float(gemini_service.GEMINI_TIMEOUT_SECONDS),
+            float(gemini_service.GEMINI_TIMEOUT_SECONDS),
         )
-        self.assertIn(gemini_service.GEMINI_MAX_ATTEMPTS, (2, 3))
+        self.assertEqual(http_options.client_args, {"timeout": expected_timeout})
+        self.assertEqual(http_options.async_client_args, {"timeout": expected_timeout})
 
-        # 실제 SDK Client 초기화 시 오류 없이 생성되고 지수 백오프 및 재시도 횟수가 반영되는지 검증 (네트워크 호출 없음)
+        # 실제 SDK Client 초기화 시 SDK 재시도가 꺼지고 httpx 클라이언트에 timeout이 실제 반영되는지 검증
         client = gemini_service.get_gemini_client("dummy_unit_test_api_key")
-        retry_cfg = client.interactions.sdk_configuration.retry_config
-        self.assertEqual(retry_cfg.strategy, "attempt-count-backoff")
-        self.assertEqual(retry_cfg.max_retries, gemini_service.GEMINI_MAX_ATTEMPTS - 1)
-        self.assertEqual(retry_cfg.backoff.initial_interval, 500)
-        self.assertEqual(retry_cfg.backoff.max_interval, 8000)
-        self.assertEqual(retry_cfg.backoff.exponent, 2)
+        try:
+            retry_cfg = client.aio.interactions.sdk_configuration.retry_config
+            self.assertEqual(retry_cfg.strategy, "attempt-count-backoff")
+            self.assertEqual(retry_cfg.max_retries, 0)
+            # SDK가 만든 httpx 클라이언트의 기본 timeout은 None(무제한)이므로 명시 설정이 반드시 적용되어야 함
+            for httpx_client in (client._api_client._httpx_client, client._api_client._async_httpx_client):
+                t = httpx_client.timeout
+                self.assertEqual((t.connect, t.read, t.write, t.pool), expected_timeout)
+        finally:
+            client.close()
 
     def test_14_diagnostic_logging_timeout_classifications_and_sanitization(self) -> None:
         """ConnectTimeout/ReadTimeout/WriteTimeout/PoolTimeout/408/429/503/기타 오류 진단 로그 및 민감정보 비노출 검증."""
@@ -528,8 +556,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
             expected_status_str,
         ) in cases:
             with self.subTest(category=expected_cat):
-                mock_genai = MagicMock()
-                mock_genai.interactions.create.side_effect = exc
+                mock_genai = fake_async_client()
+                mock_genai.aio.interactions.create.side_effect = exc
 
                 with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
                     "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -550,7 +578,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
                 self.assertIn("started_at=", log_output)
                 self.assertIn("ended_at=", log_output)
                 self.assertIn("duration_ms=", log_output)
-                self.assertIn("max_attempts=2", log_output)
+                self.assertIn("max_attempts=1", log_output)
 
                 # API 키, Authorization 토큰, 공지 원문이 로그에 절대 남지 않아야 함
                 self.assertNotIn(secret_key, log_output)
@@ -565,8 +593,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
         secret_key = "AIzaSySuccessSecretKey987654321"
         secret_notice = "2026년 컴퓨터알고리즘 비밀 공지 원문"
-        mock_genai = MagicMock()
-        mock_genai.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        mock_genai = fake_async_client()
+        mock_genai.aio.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -582,7 +610,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertIn("started_at=", log_output)
         self.assertIn("ended_at=", log_output)
         self.assertIn("duration_ms=", log_output)
-        self.assertIn("max_attempts=2", log_output)
+        self.assertIn("max_attempts=1", log_output)
         self.assertNotIn(secret_key, log_output)
         self.assertNotIn(secret_notice, log_output)
         self.assertNotIn(SAMPLE_ANALYSIS["title"], log_output)
@@ -598,7 +626,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertEqual(res_broken_log.get_json()["data"], SAMPLE_ANALYSIS)
 
         # 예외 경로에서도 원본 예외 체인(__cause__)이 보존되고 로깅 실패가 응답 변환을 막지 않아야 함
-        mock_genai.interactions.create.side_effect = RuntimeError("raw upstream detail")
+        mock_genai.aio.interactions.create.side_effect = RuntimeError("raw upstream detail")
         with self.assertRaises(gemini_service.GeminiAPIError) as cm:
             with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
                 "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -608,8 +636,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertEqual(cm.exception.__cause__.__class__.__name__, "RuntimeError")
 
         # 스키마/JSON 검증 실패(GeminiResponseError)는 외부 HTTP 5xx로 오분류되지 않아야 함
-        mock_genai.interactions.create.side_effect = None
-        mock_genai.interactions.create.return_value = SimpleNamespace(output_text="not-json", steps=[])
+        mock_genai.aio.interactions.create.side_effect = None
+        mock_genai.aio.interactions.create.return_value = SimpleNamespace(output_text="not-json", steps=[])
         with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
         ), self.assertLogs("services.gemini_service", level=logging.INFO) as resp_err_logs:
@@ -688,15 +716,15 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertFalse(gemini_service.NOTICE_ANALYSIS_SCHEMA["additionalProperties"])
 
     def test_18_fallback_disabled_default_and_same_model_guard(self) -> None:
-        """Fallback 기본 비활성화, Primary 성공 시 미실행, 동일 모델 중복 차단, client attempts=1 검증."""
+        """Fallback 기본 비활성화(같은 모델 재시도 1회), Primary 성공 시 미실행, 동일 모델 Fallback 차단, client attempts=1 검증."""
         import logging
 
-        # 1) 기본 비활성화 상태에서 503 발생 시 1회만 호출
-        mock_genai = MagicMock()
+        # 1) 기본 비활성화(Fallback 미구성) 상태에서 503 발생 시 서비스 정책이 같은 모델로 1회만 재시도(총 2회)
+        mock_genai = fake_async_client()
         err_503 = type("ServiceUnavailableError", (Exception,), {"status_code": 503})(
             "503 unavailable"
         )
-        mock_genai.interactions.create.side_effect = err_503
+        mock_genai.aio.interactions.create.side_effect = err_503
         with patch.dict(
             os.environ,
             {
@@ -708,11 +736,15 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         ), patch("services.gemini_service.get_gemini_client", return_value=mock_genai):
             res = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
         self.assertEqual(res.status_code, 503)
-        self.assertEqual(mock_genai.interactions.create.call_count, 1)
+        self.assertEqual(mock_genai.aio.interactions.create.call_count, 2)
+        called_models = [c.kwargs["model"] for c in mock_genai.aio.interactions.create.call_args_list]
+        self.assertEqual(called_models, ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"])  # Fallback 모델 미사용
+        self.sleep_mock.assert_awaited_once()  # 재시도 전 백오프 1회
+        self.assertTrue(0.5 <= self.sleep_mock.await_args.args[0] <= 1.0)
 
         # 2) Fallback 활성화 상태에서 Primary 성공 시 Fallback 미실행 (1회만 호출)
-        mock_ok = MagicMock()
-        mock_ok.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        mock_ok = fake_async_client()
+        mock_ok.aio.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
         with patch.dict(
             os.environ,
             {
@@ -727,8 +759,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         ) as mock_get_client, self.assertLogs("services.gemini_service", level=logging.INFO) as logs:
             out = gemini_service.analyze_notice("과제 공지")
         self.assertEqual(out, SAMPLE_ANALYSIS)
-        self.assertEqual(mock_ok.interactions.create.call_count, 1)
-        self.assertEqual(mock_ok.interactions.create.call_args.kwargs["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(mock_ok.aio.interactions.create.call_count, 1)
+        self.assertEqual(mock_ok.aio.interactions.create.call_args.kwargs["model"], "gemini-3.5-flash-lite")
         self.assertEqual(mock_get_client.call_args.kwargs["max_attempts"], 1)
         log_str = "\n".join(logs.output)
         self.assertIn("attempt_index=1", log_str)
@@ -736,8 +768,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertIn("fallback_from=none", log_str)
 
         # 3) Primary == Fallback 동일 모델 설정 시 중복 호출 방지 (1회만 호출)
-        mock_same = MagicMock()
-        mock_same.interactions.create.side_effect = err_503
+        mock_same = fake_async_client()
+        mock_same.aio.interactions.create.side_effect = err_503
         with patch.dict(
             os.environ,
             {
@@ -750,8 +782,9 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         ), patch("services.gemini_service.get_gemini_client", return_value=mock_same) as mock_get_same:
             with self.assertRaises(gemini_service.GeminiServiceUnavailableError):
                 gemini_service.analyze_notice("과제 공지")
-        self.assertEqual(mock_same.interactions.create.call_count, 1)
-        self.assertEqual(mock_get_same.call_args.kwargs["max_attempts"], 2)
+        # Fallback 후보가 없으므로(동일 모델) 같은 모델 재시도 1회만 수행(총 2회), SDK 내부 재시도는 항상 비활성
+        self.assertEqual(mock_same.aio.interactions.create.call_count, 2)
+        self.assertEqual(mock_get_same.call_args.kwargs["max_attempts"], 1)
 
     def test_19_fallback_allowed_and_blocked_errors(self) -> None:
         """허용 오류 시 Fallback 성공 및 400/401/403/404/429/ReadTimeout/JSON오류 차단 검증."""
@@ -777,8 +810,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         ]
         for label, primary_exc in allowed_errors:
             with self.subTest(allowed=label):
-                mock_genai = MagicMock()
-                mock_genai.interactions.create.side_effect = [
+                mock_genai = fake_async_client()
+                mock_genai.aio.interactions.create.side_effect = [
                     primary_exc,
                     _make_interaction(SAMPLE_ANALYSIS),
                 ]
@@ -789,8 +822,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
                 self.assertEqual(res.status_code, 200)
                 self.assertEqual(res.get_json()["data"], SAMPLE_ANALYSIS)
-                self.assertEqual(mock_genai.interactions.create.call_count, 2)
-                called_models = [c.kwargs["model"] for c in mock_genai.interactions.create.call_args_list]
+                self.assertEqual(mock_genai.aio.interactions.create.call_count, 2)
+                called_models = [c.kwargs["model"] for c in mock_genai.aio.interactions.create.call_args_list]
                 self.assertEqual(called_models, ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
 
                 log_str = "\n".join(logs.output)
@@ -812,8 +845,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         ]
         for label, exc, expected_http in blocked_errors:
             with self.subTest(blocked=label):
-                mock_genai = MagicMock()
-                mock_genai.interactions.create.side_effect = exc
+                mock_genai = fake_async_client()
+                mock_genai.aio.interactions.create.side_effect = exc
                 with patch.dict(os.environ, enabled_env, clear=True), patch(
                     "services.gemini_service.get_gemini_client", return_value=mock_genai
                 ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs:
@@ -821,18 +854,18 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
                 self.assertEqual(res.status_code, expected_http)
                 self.assertFalse(res.get_json()["success"])
-                self.assertEqual(mock_genai.interactions.create.call_count, 1)
+                self.assertEqual(mock_genai.aio.interactions.create.call_count, 1)
                 self.assertIn("fallback_triggered=False", "\n".join(logs.output))
 
         # JSON 파싱/Schema 실패(GeminiResponseError) 역시 기본 차단 (1회만 호출)
-        mock_bad_json = MagicMock()
-        mock_bad_json.interactions.create.return_value = SimpleNamespace(output_text="{bad json", steps=[])
+        mock_bad_json = fake_async_client()
+        mock_bad_json.aio.interactions.create.return_value = SimpleNamespace(output_text="{bad json", steps=[])
         with patch.dict(os.environ, enabled_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_bad_json
         ):
             res_json_err = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "과제 공지"})
         self.assertEqual(res_json_err.status_code, 502)
-        self.assertEqual(mock_bad_json.interactions.create.call_count, 1)
+        self.assertEqual(mock_bad_json.aio.interactions.create.call_count, 1)
 
     def test_20_fallback_failure_max_two_calls_budget_and_redaction(self) -> None:
         """Fallback 실패 시 재귀 금지(최대 2회), 시간 예산 초과 차단, 민감정보 비노출 검증."""
@@ -857,8 +890,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         fallback_timeout = compat_errors._wrap_httpx_error(
             httpx2.ReadTimeout(f"fallback timeout notice={secret_notice}")
         )
-        mock_both_fail = MagicMock()
-        mock_both_fail.interactions.create.side_effect = [
+        mock_both_fail = fake_async_client()
+        mock_both_fail.aio.interactions.create.side_effect = [
             primary_503,
             fallback_timeout,
             _make_interaction(SAMPLE_ANALYSIS),  # 절대 도달하면 안 됨
@@ -869,7 +902,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
             res = self.client.post("/api/ai/analyze-notice", json={"raw_notice": secret_notice})
 
         self.assertEqual(res.status_code, 504)
-        self.assertEqual(mock_both_fail.interactions.create.call_count, 2)
+        self.assertEqual(mock_both_fail.aio.interactions.create.call_count, 2)
         log_str = "\n".join(logs.output)
         self.assertIn("attempt_index=1", log_str)
         self.assertIn("attempt_index=2", log_str)
@@ -880,21 +913,26 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertNotIn(auth_header, log_str)
         self.assertNotIn(secret_key, json.dumps(res.get_json()))
 
-        # 2) 시간 예산 소진 시 Fallback 호출 생략 (budget_exhausted)
-        mock_budget = MagicMock()
-        mock_budget.interactions.create.side_effect = primary_503
-        # monotonic 호출 순서: request_start(0.0), attempt_start(0.0), elapsed_before(0.0),
-        # attempt_end(43.0), remaining_after(43.0 -> 45 - 43 = 2.0s < 3.0s)
+        # 2) 시간 예산 소진 시 Fallback 호출 생략 (budget_exhausted): 1차가 43초 뒤 503 → 잔여 2초 < 최소 10초
+        clock = OffsetClock()
+        mock_budget = fake_async_client()
+
+        async def slow_503(**kwargs):
+            clock.offset += 43.0
+            raise primary_503
+
+        mock_budget.aio.interactions.create.side_effect = slow_503
         with patch.dict(os.environ, enabled_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_budget
-        ), patch(
-            "services.gemini_service.time.monotonic",
-            side_effect=[0.0, 0.0, 0.0, 43.0, 43.0],
-        ), self.assertLogs("services.gemini_service", level=logging.INFO) as budget_logs:
-            with self.assertRaises(gemini_service.GeminiServiceUnavailableError):
+        ), patch("services.gemini_service._make_clock", new=clock), self.assertLogs(
+            "services.gemini_service", level=logging.INFO
+        ) as budget_logs:
+            with self.assertRaises(gemini_service.GeminiServiceUnavailableError) as budget_ctx:
                 gemini_service.analyze_notice("과제 공지")
-        self.assertEqual(mock_budget.interactions.create.call_count, 1)
+        self.assertEqual(mock_budget.aio.interactions.create.call_count, 1)
         self.assertIn("fallback_decision=budget_exhausted", "\n".join(budget_logs.output))
+        self.assertEqual(budget_ctx.exception.attempts, 1)
+        self.assertAlmostEqual(budget_ctx.exception.elapsed_seconds, 43.0, delta=0.6)
 
     def test_21_connection_and_rate_limit_classification_refinements(self) -> None:
         """APIConnectionError 원인별 분류 및 HTTP 429/RESOURCE_EXHAUSTED 정밀 분류 검증."""
@@ -926,14 +964,14 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         ]
         for label, exc in blocked_conn_cases:
             with self.subTest(blocked_connection=label):
-                mock_genai = MagicMock()
-                mock_genai.interactions.create.side_effect = exc
+                mock_genai = fake_async_client()
+                mock_genai.aio.interactions.create.side_effect = exc
                 with patch.dict(os.environ, enabled_env, clear=True), patch(
                     "services.gemini_service.get_gemini_client", return_value=mock_genai
                 ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs:
                     res = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
                 self.assertEqual(res.status_code, 502)
-                self.assertEqual(mock_genai.interactions.create.call_count, 1)
+                self.assertEqual(mock_genai.aio.interactions.create.call_count, 1)
                 self.assertIn("fallback_decision=non_fallback_error", "\n".join(logs.output))
 
         # 2) HTTP 429 가 다른 예외로 감싸져 있어도 정확히 429로 분류 및 Fallback 차단
@@ -943,27 +981,27 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         wrapped_429 = RuntimeError("wrapper failure")
         wrapped_429.__cause__ = wrapped_429_inner
 
-        mock_wrapped_429 = MagicMock()
-        mock_wrapped_429.interactions.create.side_effect = wrapped_429
+        mock_wrapped_429 = fake_async_client()
+        mock_wrapped_429.aio.interactions.create.side_effect = wrapped_429
         with patch.dict(os.environ, enabled_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_wrapped_429
         ), self.assertLogs("services.gemini_service", level=logging.INFO) as wrapped_logs:
             res_w429 = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
         self.assertEqual(res_w429.status_code, 429)
-        self.assertEqual(mock_wrapped_429.interactions.create.call_count, 1)
+        self.assertEqual(mock_wrapped_429.aio.interactions.create.call_count, 1)
         self.assertIn("fallback_decision=http_429_blocked", "\n".join(wrapped_logs.output))
 
         # 3) 단순 메시지에 숫자 "429"만 포함된 일반 오류는 Rate Limit으로 오분류하지 않고 opt-in에도 차단
         ambiguous_429_msg = RuntimeError("connection dropped near request id 4290 (port 429)")
-        mock_ambiguous = MagicMock()
-        mock_ambiguous.interactions.create.side_effect = ambiguous_429_msg
+        mock_ambiguous = fake_async_client()
+        mock_ambiguous.aio.interactions.create.side_effect = ambiguous_429_msg
         opt_in_env = {**enabled_env, "GEMINI_FALLBACK_ON_RATE_LIMIT": "true"}
         with patch.dict(os.environ, opt_in_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_ambiguous
         ), self.assertLogs("services.gemini_service", level=logging.INFO) as amb_logs:
             res_amb = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
         self.assertEqual(res_amb.status_code, 502)
-        self.assertEqual(mock_ambiguous.interactions.create.call_count, 1)
+        self.assertEqual(mock_ambiguous.aio.interactions.create.call_count, 1)
         amb_log_str = "\n".join(amb_logs.output)
         self.assertIn("error_category=기타 API 오류", amb_log_str)
         self.assertIn("fallback_decision=non_fallback_error", amb_log_str)
@@ -977,8 +1015,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         wrapped_re_err = RuntimeError("wrapped resource exhausted")
         wrapped_re_err.__cause__ = structured_re_err
 
-        mock_re_blocked = MagicMock()
-        mock_re_blocked.interactions.create.side_effect = wrapped_re_err
+        mock_re_blocked = fake_async_client()
+        mock_re_blocked.aio.interactions.create.side_effect = wrapped_re_err
         with patch.dict(os.environ, enabled_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_re_blocked
         ), self.assertLogs("services.gemini_service", level=logging.INFO) as re_blocked_logs:
@@ -986,13 +1024,13 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
                 "/api/ai/analyze-notice", json={"raw_notice": "공지"}
             )
         self.assertEqual(res_re_blocked.status_code, 429)
-        self.assertEqual(mock_re_blocked.interactions.create.call_count, 1)
+        self.assertEqual(mock_re_blocked.aio.interactions.create.call_count, 1)
         re_blocked_str = "\n".join(re_blocked_logs.output)
         self.assertIn("error_category=HTTP 429", re_blocked_str)
         self.assertIn("fallback_decision=http_429_blocked", re_blocked_str)
 
-        mock_re_opt_in = MagicMock()
-        mock_re_opt_in.interactions.create.side_effect = [
+        mock_re_opt_in = fake_async_client()
+        mock_re_opt_in.aio.interactions.create.side_effect = [
             wrapped_re_err,
             _make_interaction(SAMPLE_ANALYSIS),
         ]
@@ -1001,7 +1039,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         ), self.assertLogs("services.gemini_service", level=logging.INFO) as re_opt_logs:
             res_re_opt = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
         self.assertEqual(res_re_opt.status_code, 200)
-        self.assertEqual(mock_re_opt_in.interactions.create.call_count, 2)
+        self.assertEqual(mock_re_opt_in.aio.interactions.create.call_count, 2)
         self.assertIn("fallback_decision=http_429_opt_in", "\n".join(re_opt_logs.output))
 
     def test_22_schema_vs_http_502_budget_and_external_client_paths(self) -> None:
@@ -1023,14 +1061,14 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         resp_502 = httpx2.Response(502, request=req)
         sdk_502 = compat_errors.APIError.generate(502, {"error": {"message": "bad gateway"}}, None, resp_502)
 
-        mock_502 = MagicMock()
-        mock_502.interactions.create.side_effect = [sdk_502, _make_interaction(SAMPLE_ANALYSIS)]
+        mock_502 = fake_async_client()
+        mock_502.aio.interactions.create.side_effect = [sdk_502, _make_interaction(SAMPLE_ANALYSIS)]
         with patch.dict(os.environ, enabled_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_502
         ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs_502:
             res_502 = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
         self.assertEqual(res_502.status_code, 200)
-        self.assertEqual(mock_502.interactions.create.call_count, 2)
+        self.assertEqual(mock_502.aio.interactions.create.call_count, 2)
         log_502_str = "\n".join(logs_502.output)
         self.assertIn("http_status=502", log_502_str)
         self.assertIn("error_category=HTTP 5xx", log_502_str)
@@ -1039,14 +1077,14 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertIn("max_attempts=1", log_502_str)
 
         schema_invalid_payload = {**SAMPLE_ANALYSIS, "due_date": "2026-99-99"}
-        mock_schema_err = MagicMock()
-        mock_schema_err.interactions.create.return_value = _make_interaction(schema_invalid_payload)
+        mock_schema_err = fake_async_client()
+        mock_schema_err.aio.interactions.create.return_value = _make_interaction(schema_invalid_payload)
         with patch.dict(os.environ, enabled_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_schema_err
         ), self.assertLogs("services.gemini_service", level=logging.INFO) as logs_schema:
             res_schema = self.client.post("/api/ai/analyze-notice", json={"raw_notice": "공지"})
         self.assertEqual(res_schema.status_code, 502)
-        self.assertEqual(mock_schema_err.interactions.create.call_count, 1)
+        self.assertEqual(mock_schema_err.aio.interactions.create.call_count, 1)
         log_schema_str = "\n".join(logs_schema.output)
         self.assertIn("http_status=none", log_schema_str)
         self.assertIn("error_category=기타 API 오류", log_schema_str)
@@ -1054,62 +1092,92 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertIn("fallback_decision=response_error_blocked", log_schema_str)
         self.assertIn("final_exception=GeminiResponseError", log_schema_str)
 
-        # 2) 1차 호출에 20초 소요 후 실패 시 2차 호출의 timeout이 잔여 25.0초로 계산됨
-        mock_budget_calc = MagicMock()
-        mock_budget_calc.interactions.create.side_effect = [
-            sdk_502,
-            _make_interaction(SAMPLE_ANALYSIS),
-        ]
-        # monotonic 호출 순서:
-        # request_start(0.0) -> attempt1 elapsed(0.0) -> attempt1 start(0.0) ->
-        # attempt1 end(20.0) -> remaining_after(20.0 -> 25.0s) ->
-        # attempt2 elapsed(20.0 -> timeout=25.0) -> attempt2 start(20.0) -> attempt2 end(21.0)
+        # 2) 1차 호출에 20초 소요 후 실패 → 잔여 25초 ≥ 10초이므로 Fallback 호출 수행.
+        #    SDK 호출별 timeout 인자는 전달하지 않고(클라이언트 설정 덮어쓰기 방지), 로그에 개별 호출 상한만 기록
+        clock = OffsetClock()
+        mock_budget_calc = fake_async_client()
+
+        async def slow_502_then_ok(**kwargs):
+            if mock_budget_calc.aio.interactions.create.call_count == 1:
+                clock.offset += 20.0
+                raise sdk_502
+            return _make_interaction(SAMPLE_ANALYSIS)
+
+        mock_budget_calc.aio.interactions.create.side_effect = slow_502_then_ok
         with patch.dict(os.environ, enabled_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_budget_calc
-        ), patch(
-            "services.gemini_service.time.monotonic",
-            side_effect=[0.0, 0.0, 0.0, 20.0, 20.0, 20.0, 20.0, 21.0],
-        ):
+        ), patch("services.gemini_service._make_clock", new=clock), self.assertLogs(
+            "services.gemini_service", level=logging.INFO
+        ) as budget_calc_logs:
             out = gemini_service.analyze_notice("과제 공지")
         self.assertEqual(out, SAMPLE_ANALYSIS)
-        self.assertEqual(mock_budget_calc.interactions.create.call_count, 2)
-        self.assertEqual(
-            mock_budget_calc.interactions.create.call_args_list[0].kwargs["timeout"], 30.0
-        )
-        self.assertEqual(
-            mock_budget_calc.interactions.create.call_args_list[1].kwargs["timeout"], 25.0
-        )
+        calls = mock_budget_calc.aio.interactions.create.call_args_list
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertNotIn("timeout", call.kwargs)
+        import re
 
-        # 3) Fallback 비활성화 상태 기존 재시도 유지 + 외부 client 주입 시 로그 정확성 검증
+        remaining_values = [
+            float(v)
+            for v in re.findall(r"remaining_before_s=([0-9.]+)", "\n".join(budget_calc_logs.output))
+        ]
+        self.assertEqual(len(remaining_values), 2)
+        self.assertAlmostEqual(remaining_values[0], 45.0, delta=0.5)
+        self.assertAlmostEqual(remaining_values[1], 25.0, delta=0.5)
+        log_calc = "\n".join(budget_calc_logs.output)
+        self.assertIn("attempt_limit_s=31.0", log_calc)  # 1차: 30초 + 1초 grace 하드 컷
+        self.assertIn("attempt_limit_s=none", log_calc)  # 2차: 남은 예산(25초)이 하드 컷보다 짧아 Deadline 백스톱이 담당
+
+        # 개별 호출 하드 컷 계산 단위 검증 (남은 예산이 31초보다 길 때만 별도 하드 컷 적용)
+        self.assertEqual(gemini_service._attempt_hard_limit(45.0), 31.0)
+        self.assertIsNone(gemini_service._attempt_hard_limit(31.0))
+        self.assertIsNone(gemini_service._attempt_hard_limit(12.5))
+
+        # 3) 외부 client 주입: SDK 재시도 설정 관측 로그, 재시도 중첩 위험 표기, 호출자 소유 client는 종료하지 않음
         disabled_env = {
             "GEMINI_API_KEY": "test_key",
             "GEMINI_MODEL": "gemini-3.5-flash-lite",
         }
-        default_sdk_client = genai.Client(api_key="dummy_unit_key")
-        with patch.dict(os.environ, disabled_env, clear=True), patch.object(
-            default_sdk_client.interactions,
-            "create",
-            return_value=_make_interaction(SAMPLE_ANALYSIS),
-        ), self.assertLogs("services.gemini_service", level=logging.INFO) as ext_default_logs:
-            gemini_service.analyze_notice("과제 공지", client=default_sdk_client)
-        self.assertIn("max_attempts=5", "\n".join(ext_default_logs.output))
+        default_sdk_client = genai.Client(api_key="dummy_unit_key")  # SDK 기본 attempts=5 (최초 1 + 재시도 4)
+        try:
+            with patch.dict(os.environ, disabled_env, clear=True), patch.object(
+                default_sdk_client.aio.interactions,
+                "create",
+                new=AsyncMock(return_value=_make_interaction(SAMPLE_ANALYSIS)),
+            ), patch.object(default_sdk_client, "close") as injected_close, self.assertLogs(
+                "services.gemini_service", level=logging.INFO
+            ) as ext_default_logs:
+                gemini_service.analyze_notice("과제 공지", client=default_sdk_client)
+            ext_default_str = "\n".join(ext_default_logs.output)
+            self.assertIn("max_attempts=5", ext_default_str)
+            self.assertIn("retry_nesting_risk=True", ext_default_str)
+            injected_close.assert_not_called()
+        finally:
+            default_sdk_client.close()
 
         fallback_ready_client = gemini_service.get_gemini_client("dummy_unit_key", max_attempts=1)
-        with patch.dict(os.environ, enabled_env, clear=True), patch.object(
-            fallback_ready_client.interactions,
-            "create",
-            return_value=_make_interaction(SAMPLE_ANALYSIS),
-        ), self.assertLogs("services.gemini_service", level=logging.INFO) as ext_one_logs:
-            gemini_service.analyze_notice("과제 공지", client=fallback_ready_client)
-        self.assertIn("max_attempts=1", "\n".join(ext_one_logs.output))
+        try:
+            with patch.dict(os.environ, enabled_env, clear=True), patch.object(
+                fallback_ready_client.aio.interactions,
+                "create",
+                new=AsyncMock(return_value=_make_interaction(SAMPLE_ANALYSIS)),
+            ), self.assertLogs("services.gemini_service", level=logging.INFO) as ext_one_logs:
+                gemini_service.analyze_notice("과제 공지", client=fallback_ready_client)
+            ext_one_str = "\n".join(ext_one_logs.output)
+            self.assertIn("max_attempts=1", ext_one_str)
+            self.assertIn("retry_nesting_risk=False", ext_one_str)
+        finally:
+            fallback_ready_client.close()
 
-        unreadable_stub = MagicMock()
-        unreadable_stub.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        unreadable_stub = fake_async_client()
+        unreadable_stub.aio.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
         with patch.dict(os.environ, enabled_env, clear=True), self.assertLogs(
             "services.gemini_service", level=logging.INFO
         ) as ext_unknown_logs:
             gemini_service.analyze_notice("과제 공지", client=unreadable_stub)
         self.assertIn("max_attempts=unknown", "\n".join(ext_unknown_logs.output))
+        unreadable_stub.aio.aclose.assert_not_awaited()  # 주입된 client는 호출자 소유
+        unreadable_stub.close.assert_not_called()
 
 
 class TaskCrudRegressionTest(IsolatedDbTestCase):

@@ -714,6 +714,32 @@ class BenchmarkModelsTest(unittest.TestCase):
         self.assertEqual(res_fail["uncertain_fields"], [])
         self.assertEqual(res_fail["token_usage_status"], "확인 불가")
 
+    def test_12_internal_client_has_sdk_retry_disabled_so_measurements_exclude_retries(self) -> None:
+        """client를 주입하지 않으면 SDK 내부 재시도(attempts=1)를 명시적으로 끈 client를 생성해야 한다.
+
+        SDK 재시도가 켜져 있으면 503/429 재시도와 Retry-After 대기가 duration_ms에 섞여 단일 호출을 측정할 수 없다.
+        """
+        mock_client = MagicMock()
+        mock_client.interactions.create.return_value = _make_interaction(VALID_BENCHMARK_RESPONSE)
+
+        with patch.object(
+            gemini_service, "get_gemini_client", return_value=mock_client
+        ) as get_client:
+            benchmark_models.benchmark_model("gemini-3.5-flash-lite", client=None)
+            self.assertEqual(get_client.call_args.kwargs.get("max_attempts"), 1)
+
+            get_client.reset_mock()
+            benchmark_models.run_benchmark(models=["gemini-3.5-flash-lite"])
+            self.assertEqual(get_client.call_args.kwargs.get("max_attempts"), 1)
+
+        # 실제 SDK 클라이언트로도 재시도 비활성이 반영되는지 확인 (네트워크 호출 없음)
+        real_client = gemini_service.get_gemini_client("dummy_unit_test_key", max_attempts=1)
+        try:
+            retry_cfg = real_client.interactions.sdk_configuration.retry_config
+            self.assertEqual(retry_cfg.max_retries, 0)
+        finally:
+            real_client.close()
+
 
 if __name__ == "__main__":
     unittest.main()

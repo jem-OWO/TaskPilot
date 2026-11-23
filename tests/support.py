@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, MagicMock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -53,3 +54,18 @@ class IsolatedDbTestCase(unittest.TestCase):
         db.DATABASE_PATH = test_db_path
         db.init_db()
         self.db_path = test_db_path
+
+
+def fake_async_client() -> MagicMock:
+    """운영 경로(`client.aio.interactions.create`, 비동기)와 같은 계층의 Gemini 가짜 클라이언트.
+
+    운영 코드는 비동기 SDK 호출만 사용하므로 가짜도 같은 지점(AsyncMock)에 둡니다. 사용 예:
+        client = fake_async_client()
+        client.aio.interactions.create.return_value = interaction   # 또는 side_effect = [...]
+    클라이언트 종료 확인용으로 `client.aio.aclose`(AsyncMock)와 `client.close`(MagicMock)도 제공합니다.
+    """
+    client = MagicMock(name="fake_async_gemini_client")
+    client.aio.interactions.create = AsyncMock(name="aio.interactions.create")
+    client.aio.aclose = AsyncMock(name="aio.aclose")
+    client.close = MagicMock(name="close")
+    return client

@@ -367,8 +367,12 @@ def benchmark_model(
     analysis_input = gemini_service.build_analysis_input(validated_notice)
     response_format = gemini_service.build_response_format()
 
-    # 운영 설정(GEMINI_MODEL)은 건드리지 않고 client만 안전하게 준비
-    active_client = client if client is not None else gemini_service.get_gemini_client()
+    # 운영 설정(GEMINI_MODEL)은 건드리지 않고 client만 안전하게 준비.
+    # SDK 내부 재시도는 명시적으로 끈다(max_attempts=1): 켜져 있으면 503/429 재시도와 Retry-After 대기가
+    # `duration_ms`에 섞여 단일 호출의 실제 지연·실패를 측정할 수 없다(기존 파일럿 로그의 30초 초과 성공 사례 참고).
+    # 이 스크립트는 운영 서비스의 재시도·Deadline 정책 없이 "모델 1회 호출"만 측정하는 원시 측정 경로이며,
+    # 호출별 timeout은 스칼라 값이므로 응답이 조금씩 도착하면 전체 시간이 이를 넘을 수 있다.
+    active_client = client if client is not None else gemini_service.get_gemini_client(max_attempts=1)
 
     create_kwargs: dict[str, Any] = {
         "model": model_name,
@@ -480,7 +484,7 @@ def run_benchmark(
     normalized_thinking = validate_thinking_level(target_models, thinking_level)
     shared_client = client
     if shared_client is None and target_models:
-        shared_client = gemini_service.get_gemini_client()
+        shared_client = gemini_service.get_gemini_client(max_attempts=1)  # 재시도 혼입 방지(위 주석 참고)
 
     results: list[dict[str, Any]] = []
     called_set: set[str] = set()

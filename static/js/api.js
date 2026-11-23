@@ -10,17 +10,36 @@
   ApiError.prototype = Object.create(Error.prototype);
   ApiError.prototype.constructor = ApiError;
 
-  async function request(method, url, body) {
+  // 사용자가 AbortController로 취소한 요청: 네트워크 오류(ApiError)와 구분되는 별도 오류입니다.
+  function isAbortError(e) {
+    return Boolean(e) && (e.name === 'AbortError' || e.aborted === true);
+  }
+
+  function createAbortError() {
+    var err = new ApiError('요청이 취소되었습니다.', 0);
+    err.name = 'AbortError';
+    err.aborted = true;
+    return err;
+  }
+
+  async function request(method, url, body, requestOptions) {
+    var signal = requestOptions && requestOptions.signal ? requestOptions.signal : null;
     var options = { method: method, headers: { Accept: 'application/json' } };
     if (body !== undefined) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
+    }
+    if (signal) {
+      options.signal = signal;
     }
 
     var response;
     try {
       response = await fetch(url, options);
     } catch (e) {
+      if (isAbortError(e) || (signal && signal.aborted)) {
+        throw createAbortError();
+      }
       throw new ApiError('서버에 연결할 수 없습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.', 0);
     }
 
@@ -29,6 +48,11 @@
     var contentType = response.headers.get('Content-Type') || '';
     if (contentType.indexOf('application/json') !== -1) {
       try { data = await response.json(); } catch (e) { data = null; }
+    }
+
+    // 본문 수신 중 취소된 경우에도 '해석 불가' 같은 일반 오류로 바꾸지 않습니다.
+    if (signal && signal.aborted) {
+      throw createAbortError();
     }
 
     if (!response.ok) {
@@ -52,6 +76,7 @@
 
   var api = {
     ApiError: ApiError,
+    isAbortError: isAbortError,
     getTasks: async function () {
       var data = await request('GET', '/api/tasks');
       if (!Array.isArray(data)) {
@@ -93,8 +118,15 @@
       );
       return ensureObjectResponse(data, '체크리스트 삭제 응답을 해석할 수 없습니다.');
     },
-    analyzeNotice: async function (rawNotice) {
-      var body = await request('POST', '/api/ai/analyze-notice', { raw_notice: rawNotice });
+    // options.signal(AbortSignal)로 브라우저 측 요청만 취소합니다. 서버에서 이미 시작된 Gemini 호출은
+    // 중단되지 않을 수 있습니다. 취소되면 isAbortError(e)가 true인 오류로 거부됩니다.
+    analyzeNotice: async function (rawNotice, options) {
+      var body = await request(
+        'POST',
+        '/api/ai/analyze-notice',
+        { raw_notice: rawNotice },
+        options && options.signal ? { signal: options.signal } : undefined
+      );
       if (
         !body ||
         typeof body !== 'object' ||

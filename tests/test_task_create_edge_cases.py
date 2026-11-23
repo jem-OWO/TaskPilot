@@ -11,10 +11,10 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import db
-from tests.support import IsolatedDbTestCase, app_module
+from tests.support import IsolatedDbTestCase, app_module, fake_async_client
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 UTILS_JS_PATH = PROJECT_ROOT / "static" / "js" / "utils.js"
@@ -249,8 +249,8 @@ class TaskCreateEdgeCasesTest(IsolatedDbTestCase):
         exact_20000 = "공지테스트\n\t" + ("A" * 19993)
         self.assertEqual(len(exact_20000), 20000)
 
-        mock_genai = MagicMock()
-        mock_genai.interactions.create.return_value = _make_fake_interaction(
+        mock_genai = fake_async_client()
+        mock_genai.aio.interactions.create.return_value = _make_fake_interaction(
             {
                 "title": "경계 길이 공지 과제",
                 "course_name": "CS101",
