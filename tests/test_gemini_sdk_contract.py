@@ -154,6 +154,20 @@ class SdkTimeoutContractTest(unittest.TestCase):
         self.assertIsNotNone(exc)
         self.assertLess(elapsed, 5.0)
 
+    def test_07_production_http_options_preserve_5s_connect_and_40s_read(self) -> None:
+        client = genai.Client(api_key=FAKE_KEY, http_options=gs.build_http_options())
+        try:
+            for httpx_client in (
+                client._api_client._httpx_client,
+                client._api_client._async_httpx_client,
+            ):
+                t = httpx_client.timeout
+                self.assertEqual((t.connect, t.read, t.write, t.pool), (5.0, 40.0, 40.0, 40.0))
+            self.assertIsNone(client.aio.interactions.sdk_configuration.timeout_ms)
+            self.assertEqual(client.aio.interactions.sdk_configuration.retry_config.max_retries, 0)
+        finally:
+            client.close()
+
 
 class SdkCancellationContractTest(unittest.TestCase):
     def test_01_async_cancel_closes_connection_server_side(self) -> None:

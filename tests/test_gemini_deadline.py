@@ -11,6 +11,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import gc
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -538,7 +539,7 @@ class PolicyDecisionTest(unittest.TestCase):
 
     def test_14_attempt_hard_limit_boundaries_use_production_constants(self) -> None:
         limit = float(gs.GEMINI_TIMEOUT_SECONDS) + float(gs.GEMINI_ATTEMPT_HARD_LIMIT_GRACE_SECONDS)
-        self.assertEqual(limit, 31.0)
+        self.assertEqual(limit, 41.0)
         self.assertEqual(gs._attempt_hard_limit(gs.GEMINI_REQUEST_BUDGET_SECONDS), limit)
         self.assertEqual(gs._attempt_hard_limit(limit + 0.001), limit)
         self.assertIsNone(gs._attempt_hard_limit(limit))  # 남은 예산이 같으면 전체 Deadline 백스톱이 담당
@@ -551,9 +552,14 @@ class ProductionPolicyConstantsTest(unittest.TestCase):
 
     def test_01_production_constants_are_pinned(self) -> None:
         self.assertEqual(gs.GEMINI_REQUEST_BUDGET_SECONDS, 45.0)
-        self.assertEqual(gs.GEMINI_TIMEOUT_SECONDS, 30)
+        self.assertEqual(gs.GEMINI_TIMEOUT_SECONDS, 40)
         self.assertEqual(gs.GEMINI_CONNECT_TIMEOUT_SECONDS, 5)
         self.assertEqual(gs.GEMINI_ATTEMPT_HARD_LIMIT_GRACE_SECONDS, 1.0)
+        self.assertEqual(gs._attempt_hard_limit(gs.GEMINI_REQUEST_BUDGET_SECONDS), 41.0)
+        self.assertEqual(
+            gs.build_http_options().async_client_args,
+            {"timeout": (5.0, 40.0, 40.0, 40.0)},
+        )
         self.assertEqual(gs.GEMINI_MIN_ATTEMPT_REMAINING_SECONDS, 10.0)
         self.assertEqual(gs.GEMINI_MAX_CALLS_PER_REQUEST, 2)
         self.assertEqual(gs.GEMINI_RETRY_BACKOFF_SECONDS, (0.5, 1.0))
@@ -604,6 +610,61 @@ class ProductionPolicyConstantsTest(unittest.TestCase):
         self.assertIsInstance(outcome, gs.GeminiServiceUnavailableError)
         self.assertEqual(calls, 1)
         self.assertEqual(outcome.attempts, 1)
+
+    def test_04_read_timeout_at_40s_remains_blocked_and_classified_with_41s_hard_limit(self) -> None:
+        from google.genai._gaos.lib import compat_errors
+
+        clock = SimpleNamespace(offset=0.0)
+
+        def make_clock(loop):
+            return lambda: loop.time() + clock.offset
+
+        async def read_timeout_after_40s(**kwargs):
+            clock.offset += 40.3
+            raise compat_errors._wrap_httpx_error(httpx2.ReadTimeout("read timed out"))
+
+        client = fake_async_client()
+        client.aio.interactions.create.side_effect = read_timeout_after_40s
+        with patch.dict(os.environ, BASE_ENV, clear=True), patch.object(
+            gs, "get_gemini_client", return_value=client
+        ), patch.object(gs, "_make_clock", new=make_clock), self.assertLogs(
+            "services.gemini_service", level=logging.WARNING
+        ) as logs:
+            with self.assertRaises(gs.GeminiTimeoutError) as ctx:
+                gs.analyze_notice("공지")
+
+        self.assertNotIsInstance(ctx.exception, gs.GeminiBudgetExceededError)
+        self.assertEqual(ctx.exception.code, "read_timeout")
+        self.assertEqual(ctx.exception.attempts, 1)
+        self.assertEqual(client.aio.interactions.create.call_count, 1)
+        log_text = "\n".join(logs.output)
+        self.assertIn("attempt_limit_s=41.0", log_text)
+        self.assertIn("error_category=ReadTimeout", log_text)
+        self.assertIn("retry_decision=read_timeout_blocked", log_text)
+
+        # 2차 재시도 진입 시(예: 10초 뒤 503) 잔여 예산 35초 <= 41초이므로 attempt_limit_s=none으로 45초 예산이 우선한다.
+        clock.offset = 0.0
+        retry_calls = {"n": 0}
+
+        async def retry_then_ok(**kwargs):
+            retry_calls["n"] += 1
+            if retry_calls["n"] == 1:
+                clock.offset += 10.0
+                raise _http_error(503)
+            return SimpleNamespace(output_text=SAMPLE_TEXT, steps=[])
+
+        retry_client = fake_async_client()
+        retry_client.aio.interactions.create.side_effect = retry_then_ok
+        with patch.dict(os.environ, BASE_ENV, clear=True), patch.object(
+            gs, "get_gemini_client", return_value=retry_client
+        ), patch.object(gs, "_make_clock", new=make_clock), patch.object(
+            gs, "_async_sleep", new=AsyncMock()
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as retry_logs:
+            self.assertEqual(gs.analyze_notice("공지"), SAMPLE)
+
+        retry_log_text = "\n".join(retry_logs.output)
+        self.assertIn("attempt_limit_s=41.0", retry_log_text)
+        self.assertIn("attempt_limit_s=none", retry_log_text)
 
 
 class PythonVersionGuardTest(unittest.TestCase):

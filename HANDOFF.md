@@ -19,6 +19,29 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-24): Gemini `read` timeout 상향 (`30초 → 40초`, 전체 45초 예산 및 정책 유지)
+
+실제 Gemini API 호출 `0`회, `.env`·`app.py`·DB·프런트엔드(`task_form.js`)·재시도/Fallback 정책 무변경.
+
+1. **변경 이유 및 수정 내용**:
+   - **원인·배경**: Railway 배포 환경(`gthread`, workers 1, threads 4, Gunicorn `--timeout 60`)에서 `gemini-3.5-flash-lite` 호출 시 약 `30.3초` 시점에 `APITimeoutError`(`cause_exception=ReadTimeout`, `attempt_limit_s=31.0`, `retry_decision=read_timeout_blocked`)가 발생했으나 같은 시각 AI Studio Logs에는 `completed, HTTP 200 OK`로 기록되었습니다. 기존 파일럿에서도 `35~45초`대 정상 응답이 관측되어, HTTPX `read` 상한(`30초`)이 정상 완료 직전의 응답을 먼저 끊는 것으로 진단되었습니다.
+   - **서비스 변경 (`services/gemini_service.py`)**: `GEMINI_TIMEOUT_SECONDS`만 `30` → `40`으로 변경(및 `analyze_notice` docstring 문구 `30초` → `40초` 동기화). `GEMINI_CONNECT_TIMEOUT_SECONDS = 5`, `GEMINI_REQUEST_BUDGET_SECONDS = 45.0`, `GEMINI_ATTEMPT_HARD_LIMIT_GRACE_SECONDS = 1.0`, `GEMINI_MIN_ATTEMPT_REMAINING_SECONDS = 10.0`, `ReadTimeout` 재시도·Fallback 차단 정책은 모두 유지했습니다.
+   - **동작·우선순위 검증**: 1차 시도는 `read=40.0초`, 개별 하드 컷 `_attempt_hard_limit(45.0) = 41.0초`(41초 < 45초)로 동작하며, `40초 ReadTimeout` 발생 시 `GeminiTimeoutError`(`code="read_timeout"`, `read_timeout_blocked`)로 분류되고 `45초` 백스톱 만료 시에만 `GeminiBudgetExceededError`(`code="budget_exceeded"`)로 분류됩니다. 잔여 예산이 `41.0초` 이하인 2차 재시도 진입 시에는 `attempt_limit_s=none`으로 45초 전체 예산이 우선합니다. 프런트엔드(`static/js/task_form.js`)의 `"최대 약 45초"` / `"최대 45초 안에 종료"` 안내와 모순이 없습니다.
+2. **변경된 파일과 역할**:
+   - `services/gemini_service.py`: `GEMINI_TIMEOUT_SECONDS = 40` 변경 및 `analyze_notice` docstring 반영
+   - `tests/test_gemini_deadline.py`: 상수·하드 컷 `41.0초` 기대값 갱신 및 `test_04_read_timeout_at_40s_remains_blocked_and_classified_with_41s_hard_limit` 추가
+   - `tests/test_gemini_sdk_contract.py`: `test_07_production_http_options_preserve_5s_connect_and_40s_read` 추가(`(5.0, 40.0, 40.0, 40.0)`, `max_retries=0`, `timeout_ms=None` SDK 계약 고정)
+   - `tests/test_gemini_service.py`: `_attempt_hard_limit` 및 로그 `attempt_limit_s=41.0` 기대값 갱신
+3. **실행한 테스트와 결과**:
+   - `.venv\Scripts\python.exe -m unittest tests.test_gemini_deadline tests.test_gemini_sdk_contract tests.test_gemini_service -v` (샌드박스 외부 실행): **`Ran 95 tests in 75.244s` `OK`**
+   - `.venv\Scripts\python.exe -m unittest discover -s tests` (샌드박스 외부 실행): **`Ran 204 tests in 154.811s` `OK`**
+4. **현재 확인된 문제와 제한·남은 위험**:
+   - **재시도·Fallback 잔여 예산 제약**: 전체 예산 `45초`와 최소 잔여 예산 `10.0초`가 유지되므로, 1차 시도가 `35초` 이상 소요된 뒤 `HTTP 5xx` 등으로 실패하면 잔여 예산 부족(`budget_exhausted`)으로 같은 모델 재시도나 Fallback이 시작되지 않습니다.
+   - **40초/45초 초과 응답**: 모델 응답이 `40초`(드립 응답은 `41초`) 또는 전체 `45초`(클라이언트 생성 지연 포함)를 넘기면 여전히 `ReadTimeout` 또는 `budget_exceeded`로 실패합니다.
+   - **미확인 사항**: 실제 Gemini Live API 호출 및 Railway 배포 환경 재테스트는 수행하지 않았습니다.
+5. **다음 작업에서 진행할 항목**:
+   - Railway 재배포 후 실제 공지 분석 요청에서 31~40초 구간 응답이 정상 완료되는지 모니터링(`gemini_api_call` 로그 및 AI Studio Logs 대조).
+
 ### 최근 작업 기록 (2026-11-24): SQLite `DATABASE_PATH` 환경변수 지원 (`app.py`·`.env`·DB 파일 미변경)
 
 실제 Gemini API 호출 `0`회, 기존 `database.db` 및 `.env`·`app.py`·Railway 설정 무변경.

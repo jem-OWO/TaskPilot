@@ -1125,11 +1125,12 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertAlmostEqual(remaining_values[0], 45.0, delta=0.5)
         self.assertAlmostEqual(remaining_values[1], 25.0, delta=0.5)
         log_calc = "\n".join(budget_calc_logs.output)
-        self.assertIn("attempt_limit_s=31.0", log_calc)  # 1차: 30초 + 1초 grace 하드 컷
+        self.assertIn("attempt_limit_s=41.0", log_calc)  # 1차: 40초 + 1초 grace 하드 컷
         self.assertIn("attempt_limit_s=none", log_calc)  # 2차: 남은 예산(25초)이 하드 컷보다 짧아 Deadline 백스톱이 담당
 
-        # 개별 호출 하드 컷 계산 단위 검증 (남은 예산이 31초보다 길 때만 별도 하드 컷 적용)
-        self.assertEqual(gemini_service._attempt_hard_limit(45.0), 31.0)
+        # 개별 호출 하드 컷 계산 단위 검증 (남은 예산이 41초보다 길 때만 별도 하드 컷 적용)
+        self.assertEqual(gemini_service._attempt_hard_limit(45.0), 41.0)
+        self.assertIsNone(gemini_service._attempt_hard_limit(41.0))
         self.assertIsNone(gemini_service._attempt_hard_limit(31.0))
         self.assertIsNone(gemini_service._attempt_hard_limit(12.5))
 

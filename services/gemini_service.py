@@ -64,7 +64,7 @@ MAX_NOTICE_LENGTH = 20000
 # Google 서버 쪽 생성 작업이나 과금이 중단된다는 보장은 아닙니다(연결만 닫힘).
 GEMINI_REQUEST_BUDGET_SECONDS = 45.0
 # 개별 API 호출 상한(남은 예산 내): httpx 단계별 timeout(read/write/pool)과 하드 컷의 기준값
-GEMINI_TIMEOUT_SECONDS = 30
+GEMINI_TIMEOUT_SECONDS = 40
 # 연결 수립(connect) 전용 timeout. SDK 호출별 `timeout=`을 쓰면 단계별 값이 소실되므로 클라이언트 설정으로만 지정
 GEMINI_CONNECT_TIMEOUT_SECONDS = 5
 # SDK의 read timeout이 먼저 발동해 정확한 분류(ReadTimeout)가 남도록 하드 컷에 주는 여유 시간
@@ -1528,7 +1528,7 @@ def analyze_notice(
     시간·재시도 정책 (상수는 모듈 상단 참조):
       - 전체 요청 45초 하드 Deadline: 클라이언트 생성, API 호출(응답 본문 수신 포함), 재시도 대기, Fallback 호출을
         모두 포함합니다. 단, 이는 애플리케이션 대기 상한이며 Google 서버 작업·과금 중단을 보장하지 않습니다.
-      - 개별 호출은 남은 예산 내 최대 30초(+1초 grace 하드 컷), 연결은 5초.
+      - 개별 호출은 남은 예산 내 최대 40초(+1초 grace 하드 컷), 연결은 5초.
       - SDK 내부 재시도는 비활성(attempts=1). 서비스가 허용된 일시 장애(HTTP 500/502/503/504, ConnectTimeout,
         연결 수립 실패)에 한해 최대 1회 재시도하며 429·ReadTimeout·4xx·응답 검증 실패는 재시도하지 않습니다.
       - Fallback이 구성(`GEMINI_FALLBACK_ENABLED=true`)되어 있으면 같은 모델 재시도 대신 기존 Fallback 정책으로
