@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -6,7 +7,20 @@ from typing import Generator, Optional, Union
 
 # 프로젝트 루트 및 데이터베이스 경로 설정
 BASE_DIR = Path(__file__).resolve().parent
-DATABASE_PATH = BASE_DIR / "database.db"
+DEFAULT_DATABASE_PATH = BASE_DIR / "database.db"
+
+
+def _read_env_database_path() -> Optional[Path]:
+    """DATABASE_PATH 환경변수에서 비어 있지 않은 DB 파일 경로를 읽어 반환합니다."""
+    raw_path = os.environ.get("DATABASE_PATH")
+    if raw_path is None:
+        return None
+    stripped = raw_path.strip()
+    return Path(stripped) if stripped else None
+
+
+_INITIAL_DATABASE_PATH = _read_env_database_path() or DEFAULT_DATABASE_PATH
+DATABASE_PATH = _INITIAL_DATABASE_PATH
 
 # 테이블 생성 DDL
 CREATE_TASKS_TABLE = """
@@ -33,18 +47,58 @@ CREATE TABLE IF NOT EXISTS checklists (
 """
 
 
+def get_database_path(
+    db_path: Optional[Union[str, Path]] = None,
+) -> Path:
+    """사용할 SQLite 데이터베이스 파일 경로를 결정하여 반환합니다.
+
+    우선순위:
+    1. 명시적으로 전달된 `db_path` 인자 (비어 있지 않은 경로)
+    2. `DATABASE_PATH` 환경변수 (비어 있지 않은 값)
+    3. 테스트 격리 등으로 재지정된 모듈 `DATABASE_PATH`
+    4. 기본 경로 (`BASE_DIR / "database.db"`)
+    """
+    if db_path is not None:
+        if isinstance(db_path, str):
+            if db_path.strip():
+                return Path(db_path)
+        else:
+            return Path(db_path)
+
+    env_path = _read_env_database_path()
+    if env_path is not None:
+        return env_path
+
+    if DATABASE_PATH != _INITIAL_DATABASE_PATH:
+        return Path(DATABASE_PATH)
+
+    return DEFAULT_DATABASE_PATH
+
+
+def _ensure_parent_directory(db_file_path: Path) -> None:
+    """SQLite 파일 경로의 상위 디렉터리가 없으면 필요한 시점에 생성합니다."""
+    path_text = str(db_file_path)
+    if path_text == ":memory:" or path_text.startswith("file:"):
+        return
+    parent_dir = db_file_path.parent
+    if parent_dir and str(parent_dir) != ".":
+        parent_dir.mkdir(parents=True, exist_ok=True)
+
+
 def get_db_connection(
     db_path: Optional[Union[str, Path]] = None,
 ) -> sqlite3.Connection:
     """SQLite 데이터베이스 연결을 생성하고 외래 키 제약 조건을 활성화하여 반환합니다.
 
     Args:
-        db_path: 연결할 데이터베이스 파일 경로 (기본값: 프로젝트 루트의 database.db)
+        db_path: 연결할 데이터베이스 파일 경로
+            (미지정 시 `DATABASE_PATH` 환경변수 → 기본값 `BASE_DIR / "database.db"`)
 
     Returns:
         sqlite3.Connection: 설정이 완료된 SQLite 연결 객체
     """
-    target_path = Path(db_path) if db_path else DATABASE_PATH
+    target_path = get_database_path(db_path)
+    _ensure_parent_directory(target_path)
     conn = sqlite3.connect(str(target_path))
     # 외래 키 제약 조건 활성화 (SQLite는 커넥션마다 개별 활성화 필요)
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -384,4 +438,4 @@ def delete_checklist(
 
 if __name__ == "__main__":
     init_db()
-    print(f"데이터베이스 초기화 완료: {DATABASE_PATH}")
+    print(f"데이터베이스 초기화 완료: {get_database_path()}")

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import atexit
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -27,12 +28,17 @@ import db  # noqa: E402
 
 REAL_DATABASE_PATH = (PROJECT_ROOT / "database.db").resolve()
 
-# app import 시 자동 실행되는 init_db()가 실제 database.db에 닿지 않도록 임시 경로로 격리
+# app import 시 자동 실행되는 init_db()가 실제 database.db나 외부 DATABASE_PATH에 닿지 않도록 임시 경로로 격리
 _BOOTSTRAP_DIR = tempfile.TemporaryDirectory(prefix="taskpilot_test_boot_")
 atexit.register(_BOOTSTRAP_DIR.cleanup)
-db.DATABASE_PATH = Path(_BOOTSTRAP_DIR.name) / "bootstrap.db"
-
-import app as app_module  # noqa: E402,F401
+_HAD_BOOTSTRAP_ENV_DB_PATH = "DATABASE_PATH" in os.environ
+_BOOTSTRAP_ENV_DB_PATH = os.environ.pop("DATABASE_PATH", None)
+try:
+    db.DATABASE_PATH = Path(_BOOTSTRAP_DIR.name) / "bootstrap.db"
+    import app as app_module  # noqa: E402,F401
+finally:
+    if _HAD_BOOTSTRAP_ENV_DB_PATH and _BOOTSTRAP_ENV_DB_PATH is not None:
+        os.environ["DATABASE_PATH"] = _BOOTSTRAP_ENV_DB_PATH
 
 
 class IsolatedDbTestCase(unittest.TestCase):
@@ -41,11 +47,18 @@ class IsolatedDbTestCase(unittest.TestCase):
     def setUp(self) -> None:
         super().setUp()
         previous_path = db.DATABASE_PATH
+        had_env_path = "DATABASE_PATH" in os.environ
+        previous_env_path = os.environ.pop("DATABASE_PATH", None)
         tmp_dir = tempfile.TemporaryDirectory(prefix="taskpilot_test_")
 
-        # addCleanup은 LIFO로 실행됨: (1) db.DATABASE_PATH 복원 → (2) 임시 디렉터리 삭제
+        # addCleanup은 LIFO로 실행됨:
+        # (1) os.environ["DATABASE_PATH"] 복원 → (2) db.DATABASE_PATH 복원 → (3) 임시 디렉터리 삭제
         self.addCleanup(tmp_dir.cleanup)
         self.addCleanup(setattr, db, "DATABASE_PATH", previous_path)
+        if had_env_path and previous_env_path is not None:
+            self.addCleanup(os.environ.__setitem__, "DATABASE_PATH", previous_env_path)
+        else:
+            self.addCleanup(os.environ.pop, "DATABASE_PATH", None)
 
         test_db_path = Path(tmp_dir.name) / "test_taskpilot.db"
         if test_db_path.resolve() == REAL_DATABASE_PATH:

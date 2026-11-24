@@ -19,6 +19,28 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-24): SQLite `DATABASE_PATH` 환경변수 지원 (`app.py`·`.env`·DB 파일 미변경)
+
+실제 Gemini API 호출 `0`회, 기존 `database.db` 및 `.env`·`app.py`·Railway 설정 무변경.
+
+1. **구현·수정한 내용**:
+   - `db.py`에 `DEFAULT_DATABASE_PATH = BASE_DIR / "database.db"`, `_read_env_database_path()`, `get_database_path()`, `_ensure_parent_directory()`를 추가했습니다.
+   - 경로 결정 우선순위를 `(1) 명시적 db_path 인자 → (2) 비어 있지 않은 DATABASE_PATH 환경변수 → (3) 테스트 격리 등에서 재지정된 db.DATABASE_PATH → (4) BASE_DIR / "database.db"` 순으로 정리해, `app.py`의 `load_dotenv()` 이후 `init_db()` 호출과 기존 `IsolatedDbTestCase`가 모두 충돌 없이 동작하도록 했습니다.
+   - `DATABASE_PATH` 환경변수가 없거나 빈 문자열·공백이면 기존 기본 경로(`BASE_DIR / "database.db"`)를 그대로 사용합니다.
+   - `get_db_connection()`에서 `sqlite3.connect()` 직전에 `_ensure_parent_directory()`를 호출하여 존재하지 않는 상위 디렉터리를 자동 생성(`mkdir(parents=True, exist_ok=True)`)하며, 모듈 `import db`만으로는 디렉터리나 DB 파일을 생성하지 않습니다.
+   - `tests/support.py`의 부트스트랩 및 `IsolatedDbTestCase`가 `os.environ["DATABASE_PATH"]`까지 함께 격리·복원하도록 보강하고, `tests/test_checklist_api.py`에 `DatabasePathConfigTest`(6개)를 추가했습니다.
+2. **변경된 파일과 역할**:
+   - `db.py`: `DATABASE_PATH` 환경변수 해석, 경로 우선순위 결정(`get_database_path`), 연결 시 상위 디렉터리 자동 생성(`_ensure_parent_directory`)
+   - `tests/support.py`: 부트스트랩(`app` import) 및 `IsolatedDbTestCase` 실행 중 외부 `DATABASE_PATH` 환경변수 격리·복원
+   - `tests/test_checklist_api.py`: `DatabasePathConfigTest` 6개 단위 테스트 추가(기본 경로, 환경변수 경로 CRUD, 빈/공백 환경변수, import 시 미생성 및 연결 시 상위 디렉터리 생성, `db_path` 인자 우선, 테스트 간 환경변수 무오염)
+3. **실행한 테스트와 결과**:
+   - `.venv\Scripts\python.exe -m unittest tests.test_checklist_api -v`: **`Ran 20 tests` `OK`** (1.171s; 기존 14 + 신규 6)
+   - `.venv\Scripts\python.exe -m unittest discover -s tests`: **`Ran 202 tests in 138.256s` `OK`** (Windows 샌드박스 내 루프백 소켓 제약으로 `test_gemini_deadline`이 대기하는 문제가 있어 샌드박스 외부에서 전체 실행)
+4. **현재 확인된 문제와 미해결 사항**:
+   - 로컬 테스트 환경 검증만 완료되었으며, 실제 Railway Persistent Volume(`/app/data/database.db`) 마운트·재시작 시 파일 영속성은 아직 배포 환경에서 확인하지 못했습니다.
+5. **다음 작업에서 진행할 항목**:
+   - Railway 배포 설정 시 Persistent Volume 마운트 경로에 맞춰 `DATABASE_PATH=/app/data/database.db` 환경변수 지정 및 재배포 후 데이터 유지 확인.
+
 ### 최근 작업 기록 (2026-11-24): 프런트엔드 Gemini 분석 취소 UI (서비스 계층·`app.py`·DB·`.env` 미변경)
 
 실제 Gemini API 호출 `0`회(`api.analyzeNotice`/`fetch`는 테스트에서 가짜로 대체). `services/gemini_service.py`, `app.py`, 프롬프트·Schema, DB, `.env`, API 응답 계약은 이번 작업에서 수정하지 않았습니다(작업 트리의 해당 파일 diff는 이전 서비스 계층 작업분입니다).

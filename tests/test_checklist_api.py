@@ -8,10 +8,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import sqlite3
+import subprocess
 import sys
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -379,6 +383,180 @@ class ChecklistApiTest(IsolatedDbTestCase):
             ).status_code,
             404,
         )
+
+
+class DatabasePathConfigTest(unittest.TestCase):
+    """db.py의 DATABASE_PATH 환경변수·상위 디렉터리 자동 생성·우선순위 단위 테스트."""
+
+    def _clean_env_without_database_path(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env.pop("DATABASE_PATH", None)
+        return env
+
+    def test_01_default_path_when_env_unset(self) -> None:
+        """DATABASE_PATH 환경변수가 없으면 기존 기본 경로(BASE_DIR / database.db)를 사용한다."""
+        expected_default = db.BASE_DIR / "database.db"
+        self.assertEqual(db.DEFAULT_DATABASE_PATH, expected_default)
+
+        # 실제 프로젝트 DB 파일을 건드리지 않고 연결 대상 경로와 인자를 검증
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DATABASE_PATH", None)
+            with patch.object(db, "DATABASE_PATH", db.DEFAULT_DATABASE_PATH):
+                self.assertEqual(db.get_database_path(), expected_default)
+                fake_conn = MagicMock(spec=sqlite3.Connection)
+                with patch("db.sqlite3.connect", return_value=fake_conn) as mock_connect:
+                    conn = db.get_db_connection()
+                self.assertIs(conn, fake_conn)
+                mock_connect.assert_called_once_with(str(expected_default))
+
+        # tests.support 격리 이전의 순수 모듈 import 기준에서도 기본 경로 일치 확인
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import db; print(db.DATABASE_PATH); print(db.get_database_path())",
+            ],
+            cwd=str(PROJECT_ROOT),
+            env=self._clean_env_without_database_path(),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines = proc.stdout.strip().splitlines()
+        self.assertEqual(lines, [str(expected_default), str(expected_default)])
+
+    def test_02_uses_env_database_path_for_init_and_crud(self) -> None:
+        """DATABASE_PATH 환경변수가 지정되면 해당 경로에 DB를 초기화하고 CRUD를 수행한다."""
+        with tempfile.TemporaryDirectory(prefix="taskpilot_db_env_") as tmp_dir:
+            env_db = Path(tmp_dir) / "env_taskpilot.db"
+            with patch.dict(os.environ, {"DATABASE_PATH": str(env_db)}):
+                self.assertEqual(db.get_database_path(), env_db)
+                db.init_db()
+                self.assertTrue(env_db.is_file())
+
+                task_id = db.create_task(
+                    title="Railway 볼륨 테스트 과제",
+                    course_name="클라우드배포",
+                    due_date="2026-12-01 23:59",
+                )
+                checklist_id = db.create_checklist(task_id, "볼륨 마운트 확인")
+
+                task = db.get_task(task_id)
+                self.assertIsNotNone(task)
+                self.assertEqual(task["title"], "Railway 볼륨 테스트 과제")
+                checklists = db.get_checklists(task_id)
+                self.assertEqual([c["id"] for c in checklists], [checklist_id])
+
+                # 명시적 db_path로 열어도 동일한 환경변수 DB에 데이터가 저장되었는지 교차 검증
+                tasks_direct = db.get_tasks(db_path=env_db)
+                self.assertEqual([t["id"] for t in tasks_direct], [task_id])
+
+    def test_03_empty_or_whitespace_env_falls_back_to_default_path(self) -> None:
+        """DATABASE_PATH 환경변수가 빈 문자열 또는 공백이면 기본 경로를 사용한다."""
+        expected_default = db.BASE_DIR / "database.db"
+        for empty_value in ("", "   "):
+            with self.subTest(empty_value=empty_value):
+                with patch.dict(os.environ, {"DATABASE_PATH": empty_value}):
+                    with patch.object(db, "DATABASE_PATH", db.DEFAULT_DATABASE_PATH):
+                        self.assertEqual(db.get_database_path(), expected_default)
+                        fake_conn = MagicMock(spec=sqlite3.Connection)
+                        with patch(
+                            "db.sqlite3.connect", return_value=fake_conn
+                        ) as mock_connect:
+                            db.get_db_connection()
+                        mock_connect.assert_called_once_with(str(expected_default))
+
+                env = self._clean_env_without_database_path()
+                env["DATABASE_PATH"] = empty_value
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        "import db; print(db.DATABASE_PATH); print(db.get_database_path())",
+                    ],
+                    cwd=str(PROJECT_ROOT),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                lines = proc.stdout.strip().splitlines()
+                self.assertEqual(lines, [str(expected_default), str(expected_default)])
+
+    def test_04_auto_creates_missing_parent_directory_only_on_connect(self) -> None:
+        """import 시에는 디렉터리·파일을 만들지 않고 get_db_connection() 시 상위 디렉터리를 자동 생성한다."""
+        with tempfile.TemporaryDirectory(prefix="taskpilot_db_mkdir_") as tmp_dir:
+            missing_parent = Path(tmp_dir) / "app" / "data"
+            nested_db = missing_parent / "database.db"
+
+            # 1) 순수 import만으로는 상위 디렉터리와 DB 파일이 생성되지 않아야 함
+            env = self._clean_env_without_database_path()
+            env["DATABASE_PATH"] = str(nested_db)
+            subprocess.run(
+                [sys.executable, "-c", "import db"],
+                cwd=str(PROJECT_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertFalse(missing_parent.exists())
+            self.assertFalse(nested_db.exists())
+
+            # 2) 실제 연결(get_db_connection / init_db) 시점에만 상위 디렉터리 및 DB 파일 생성
+            with patch.dict(os.environ, {"DATABASE_PATH": str(nested_db)}):
+                conn = db.get_db_connection()
+                conn.close()
+                self.assertTrue(missing_parent.is_dir())
+                self.assertTrue(nested_db.is_file())
+
+                db.init_db()
+                task_id = db.create_task(title="자동 생성 디렉터리 과제")
+                self.assertEqual(db.get_task(task_id)["title"], "자동 생성 디렉터리 과제")
+
+    def test_05_explicit_db_path_overrides_env_variable(self) -> None:
+        """명시적 db_path 인자는 DATABASE_PATH 환경변수보다 항상 우선한다."""
+        with tempfile.TemporaryDirectory(prefix="taskpilot_db_override_") as tmp_dir:
+            env_db = Path(tmp_dir) / "env_ignored" / "env.db"
+            explicit_db = Path(tmp_dir) / "explicit_dir" / "custom.db"
+
+            with patch.dict(os.environ, {"DATABASE_PATH": str(env_db)}):
+                self.assertEqual(db.get_database_path(explicit_db), explicit_db)
+                db.init_db(explicit_db)
+                task_id = db.create_task(title="명시 경로 과제", db_path=explicit_db)
+
+                self.assertTrue(explicit_db.is_file())
+                self.assertFalse(env_db.exists())
+                self.assertFalse(env_db.parent.exists())
+
+                with db.get_db_context(explicit_db) as conn:
+                    row = conn.execute(
+                        "SELECT title FROM tasks WHERE id = ?", (task_id,)
+                    ).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row["title"], "명시 경로 과제")
+
+                # 문자열 경로 인자도 동일하게 우선 적용되는지 확인
+                explicit_str_db = str(Path(tmp_dir) / "explicit_str" / "custom2.db")
+                conn2 = db.get_db_connection(explicit_str_db)
+                conn2.close()
+                self.assertTrue(Path(explicit_str_db).is_file())
+                self.assertFalse(env_db.exists())
+
+    def test_06_env_isolation_leaves_no_cross_test_pollution(self) -> None:
+        """환경변수 테스트 이후에도 os.environ과 기존 db.DATABASE_PATH 상태가 오염되지 않는다."""
+        before_env = os.environ.get("DATABASE_PATH")
+        before_attr = db.DATABASE_PATH
+
+        with tempfile.TemporaryDirectory(prefix="taskpilot_db_iso_") as tmp_dir:
+            temp_db = Path(tmp_dir) / "sub" / "isolated.db"
+            with patch.dict(os.environ, {"DATABASE_PATH": str(temp_db)}):
+                db.init_db()
+                db.create_task(title="일시 환경변수 과제")
+                self.assertTrue(temp_db.is_file())
+
+        self.assertEqual(os.environ.get("DATABASE_PATH"), before_env)
+        self.assertEqual(db.DATABASE_PATH, before_attr)
 
 
 if __name__ == "__main__":
