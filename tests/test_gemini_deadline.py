@@ -33,7 +33,12 @@ from google import genai  # noqa: E402
 
 from services import gemini_service as gs  # noqa: E402
 from tests.gemini_local_server import LocalGeminiServer  # noqa: E402
-from tests.support import IsolatedDbTestCase, app_module, fake_async_client  # noqa: E402
+from tests.support import (  # noqa: E402
+    IsolatedDbTestCase,
+    app_module,
+    fake_async_client,
+    fake_async_stream,
+)
 
 FAKE_KEY = "AIzaFAKEFAKEFAKEFAKE0123456"
 SAMPLE = {
@@ -350,6 +355,30 @@ class DeadlineLocalServerTest(LocalServerCase):
             ):
                 self.assertEqual(asyncio.run(caller()), SAMPLE)
 
+    def test_20_sse_stream_thought_and_split_deltas_succeed(self) -> None:
+        outcome, srv, _, log = self.run_service(["sse_thought"])
+        self.assertEqual(outcome, SAMPLE)
+        self.assertEqual(srv.calls, 1)
+        self.assertEqual(srv.stream_flags, [True])
+        self.assertIn("stream_used=True", log)
+        self.assertIn("completed_event_received=True", log)
+        self.assertIn("text_delta_count=", log)
+
+    def test_21_sse_error_incomplete_and_no_completed_fail_cleanly(self) -> None:
+        outcome_503, srv_503, _, _ = self.run_service(["sse_error:unavailable", "ok"])
+        self.assertEqual(outcome_503, SAMPLE)
+        self.assertEqual(srv_503.calls, 2)
+
+        outcome_429, srv_429, _, _ = self.run_service(["sse_error:resource_exhausted", "ok"])
+        self.assertIsInstance(outcome_429, gs.GeminiRateLimitError)
+        self.assertEqual(srv_429.calls, 1)
+
+        for action in ("sse_incomplete:failed", "sse_incomplete:incomplete", "sse_incomplete:cancelled", "sse_no_completed"):
+            with self.subTest(action=action):
+                outcome, srv, _, _ = self.run_service([action])
+                self.assertIsInstance(outcome, gs.GeminiResponseError)
+                self.assertEqual(srv.calls, 1)
+
 
 class DeadlineClockTest(unittest.TestCase):
     def test_01_deadline_clock_is_loop_clock_shared_with_timeout_at(self) -> None:
@@ -583,7 +612,7 @@ class ProductionPolicyConstantsTest(unittest.TestCase):
             if calls["n"] == 1:
                 clock.offset += elapsed  # 1차 호출이 elapsed초 걸린 뒤 503으로 실패
                 raise _http_error(503)
-            return SimpleNamespace(output_text=SAMPLE_TEXT, steps=[])
+            return fake_async_stream(SAMPLE_TEXT)
 
         client = fake_async_client()
         client.aio.interactions.create.side_effect = create
@@ -651,7 +680,7 @@ class ProductionPolicyConstantsTest(unittest.TestCase):
             if retry_calls["n"] == 1:
                 clock.offset += 10.0
                 raise _http_error(503)
-            return SimpleNamespace(output_text=SAMPLE_TEXT, steps=[])
+            return fake_async_stream(SAMPLE_TEXT)
 
         retry_client = fake_async_client()
         retry_client.aio.interactions.create.side_effect = retry_then_ok
@@ -914,10 +943,7 @@ class ErrorMappingTest(IsolatedDbTestCase):
 
     def test_06_success_response_unchanged(self) -> None:
         client = fake_async_client()
-        client.aio.interactions.create.return_value = SimpleNamespace(
-            output_text=SAMPLE_TEXT,
-            steps=[{"type": "model_output", "content": [{"type": "text", "text": SAMPLE_TEXT}]}],
-        )
+        client.aio.interactions.create.return_value = fake_async_stream(SAMPLE_TEXT)
         with patch.dict(os.environ, BASE_ENV, clear=True), patch.object(
             gs, "get_gemini_client", return_value=client
         ):
@@ -983,7 +1009,7 @@ class ClientLifecycleTest(unittest.TestCase):
 
     def test_01_internal_client_closed_on_success_and_failure(self) -> None:
         ok = fake_async_client()
-        ok.aio.interactions.create.return_value = SimpleNamespace(output_text=SAMPLE_TEXT, steps=[])
+        ok.aio.interactions.create.return_value = fake_async_stream(SAMPLE_TEXT)
         self.assertEqual(self._run(ok), SAMPLE)
         ok.aio.aclose.assert_awaited_once()
         ok.close.assert_called_once()
@@ -997,14 +1023,14 @@ class ClientLifecycleTest(unittest.TestCase):
 
     def test_02_close_failures_do_not_affect_result(self) -> None:
         ok = fake_async_client()
-        ok.aio.interactions.create.return_value = SimpleNamespace(output_text=SAMPLE_TEXT, steps=[])
+        ok.aio.interactions.create.return_value = fake_async_stream(SAMPLE_TEXT)
         ok.aio.aclose.side_effect = RuntimeError("aclose boom")
         ok.close.side_effect = RuntimeError("close boom")
         self.assertEqual(self._run(ok), SAMPLE)
 
     def test_03_injected_client_is_not_closed(self) -> None:
         injected = fake_async_client()
-        injected.aio.interactions.create.return_value = SimpleNamespace(output_text=SAMPLE_TEXT, steps=[])
+        injected.aio.interactions.create.return_value = fake_async_stream(SAMPLE_TEXT)
         with patch.dict(os.environ, BASE_ENV, clear=True):
             self.assertEqual(gs.analyze_notice("공지", client=injected), SAMPLE)
         injected.aio.aclose.assert_not_awaited()
@@ -1012,7 +1038,7 @@ class ClientLifecycleTest(unittest.TestCase):
 
     def test_04_slow_aclose_is_bounded(self) -> None:
         ok = fake_async_client()
-        ok.aio.interactions.create.return_value = SimpleNamespace(output_text=SAMPLE_TEXT, steps=[])
+        ok.aio.interactions.create.return_value = fake_async_stream(SAMPLE_TEXT)
 
         async def hung_aclose():
             await asyncio.sleep(30)
@@ -1023,6 +1049,37 @@ class ClientLifecycleTest(unittest.TestCase):
             self.assertEqual(self._run(ok), SAMPLE)
         self.assertLess(time.monotonic() - t0, 2.0)
         ok.close.assert_called_once()  # 비동기 종료가 지연돼도 동기 종료는 진행
+
+    def test_05_stream_closed_on_hard_limit_and_budget_cancel(self) -> None:
+        # 1) 개별 호출 하드 제한(hard_limit) 초과 시 stream.close() 호출 및 원래 예외 보존
+        slow_stream = fake_async_stream(
+            chunks=[SAMPLE_TEXT[:10], SAMPLE_TEXT[10:]],
+            step_delay=0.35,
+            close_error=RuntimeError("close boom"),
+        )
+        c1 = fake_async_client()
+        c1.aio.interactions.create.return_value = slow_stream
+        with patch.object(gs, "GEMINI_TIMEOUT_SECONDS", 0.2), patch.object(
+            gs, "GEMINI_ATTEMPT_HARD_LIMIT_GRACE_SECONDS", 0.1
+        ):
+            with self.assertRaises(gs.GeminiTimeoutError) as ctx1:
+                self._run(c1)
+        self.assertEqual(ctx1.exception.code, "read_timeout")
+        self.assertTrue(slow_stream.closed)
+
+        # 2) 전체 예산(Deadline) 초과 취소 시에도 stream.close() 호출 및 budget_exceeded 반환
+        budget_stream = fake_async_stream(
+            chunks=[SAMPLE_TEXT[:10], SAMPLE_TEXT[10:]],
+            step_delay=0.35,
+            close_error=RuntimeError("close boom"),
+        )
+        c2 = fake_async_client()
+        c2.aio.interactions.create.return_value = budget_stream
+        with patch.object(gs, "GEMINI_REQUEST_BUDGET_SECONDS", 0.25):
+            with self.assertRaises(gs.GeminiBudgetExceededError) as ctx2:
+                self._run(c2)
+        self.assertEqual(ctx2.exception.code, "budget_exceeded")
+        self.assertTrue(budget_stream.closed)
 
 
 if __name__ == "__main__":

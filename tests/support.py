@@ -12,11 +12,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import atexit
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -82,3 +85,150 @@ def fake_async_client() -> MagicMock:
     client.aio.aclose = AsyncMock(name="aio.aclose")
     client.close = MagicMock(name="close")
     return client
+
+
+class FakeAsyncStream:
+    """Interactions API `AsyncStream`을 모사하는 비동기 스트림 테스트 헬퍼."""
+
+    def __init__(
+        self,
+        events: list,
+        *,
+        step_delay: float = 0.0,
+        close_error: Exception | None = None,
+        on_event=None,
+    ) -> None:
+        self._events = list(events)
+        self._index = 0
+        self._step_delay = step_delay
+        self._close_error = close_error
+        self._on_event = on_event
+        self.closed = False
+        self.close_calls = 0
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self.closed or self._index >= len(self._events):
+            raise StopAsyncIteration
+        if self._step_delay > 0:
+            await asyncio.sleep(self._step_delay)
+        item = self._events[self._index]
+        self._index += 1
+        if self._on_event is not None:
+            self._on_event(item)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    async def close(self) -> None:
+        self.closed = True
+        self.close_calls += 1
+        if self._close_error is not None:
+            raise self._close_error
+
+
+def fake_sse_events(
+    text_or_payload,
+    *,
+    chunks: list[str] | None = None,
+    include_thought: bool = False,
+    status: str = "completed",
+    include_completed: bool = True,
+) -> list[SimpleNamespace]:
+    """정상 또는 변형된 Interactions SSE 이벤트 시퀀스를 생성합니다."""
+    if chunks is not None:
+        text_chunks = list(chunks)
+    elif isinstance(text_or_payload, dict):
+        text_chunks = [json.dumps(text_or_payload, ensure_ascii=False)]
+    elif isinstance(text_or_payload, str):
+        text_chunks = [text_or_payload] if text_or_payload != "" else []
+    else:
+        text_chunks = []
+
+    events: list[SimpleNamespace] = [
+        SimpleNamespace(
+            event_type="interaction.created",
+            interaction=SimpleNamespace(id="fake-interaction", status="in_progress"),
+        )
+    ]
+    step_idx = 0
+    if include_thought:
+        events.extend(
+            [
+                SimpleNamespace(
+                    event_type="step.start",
+                    index=step_idx,
+                    step=SimpleNamespace(type="thought"),
+                ),
+                SimpleNamespace(
+                    event_type="step.delta",
+                    index=step_idx,
+                    delta=SimpleNamespace(
+                        type="thought_summary",
+                        content=SimpleNamespace(type="text", text="내부 추론 요약"),
+                    ),
+                ),
+                SimpleNamespace(event_type="step.stop", index=step_idx),
+            ]
+        )
+        step_idx += 1
+
+    events.append(
+        SimpleNamespace(
+            event_type="step.start",
+            index=step_idx,
+            step=SimpleNamespace(type="model_output"),
+        )
+    )
+    for chunk in text_chunks:
+        events.append(
+            SimpleNamespace(
+                event_type="step.delta",
+                index=step_idx,
+                delta=SimpleNamespace(type="text", text=chunk),
+            )
+        )
+    events.append(SimpleNamespace(event_type="step.stop", index=step_idx))
+
+    if include_completed:
+        events.append(
+            SimpleNamespace(
+                event_type="interaction.completed",
+                interaction=SimpleNamespace(id="fake-interaction", status=status),
+            )
+        )
+    return events
+
+
+def fake_async_stream(
+    text_or_payload=None,
+    *,
+    events: list | None = None,
+    chunks: list[str] | None = None,
+    include_thought: bool = False,
+    status: str = "completed",
+    include_completed: bool = True,
+    step_delay: float = 0.0,
+    close_error: Exception | None = None,
+    on_event=None,
+) -> FakeAsyncStream:
+    """`client.aio.interactions.create(..., stream=True)`의 가짜 비동기 스트림을 반환합니다."""
+    resolved_events = (
+        list(events)
+        if events is not None
+        else fake_sse_events(
+            text_or_payload,
+            chunks=chunks,
+            include_thought=include_thought,
+            status=status,
+            include_completed=include_completed,
+        )
+    )
+    return FakeAsyncStream(
+        resolved_events,
+        step_delay=step_delay,
+        close_error=close_error,
+        on_event=on_event,
+    )

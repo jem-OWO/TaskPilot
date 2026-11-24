@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import db
-from tests.support import IsolatedDbTestCase, app_module, fake_async_client
+from tests.support import IsolatedDbTestCase, app_module, fake_async_client, fake_async_stream
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 UTILS_JS_PATH = PROJECT_ROOT / "static" / "js" / "utils.js"
@@ -49,12 +49,8 @@ def _extract_main_html(rendered_page_html: str) -> str:
     return m.group(0)
 
 
-def _make_fake_interaction(payload_dict: dict) -> SimpleNamespace:
-    text = json.dumps(payload_dict, ensure_ascii=False)
-    return SimpleNamespace(
-        output_text=text,
-        steps=[{"type": "model_output", "content": [{"type": "text", "text": text}]}],
-    )
+def _make_fake_interaction(payload_dict: dict):
+    return fake_async_stream(payload_dict)
 
 
 def _run_page_script(

@@ -19,6 +19,34 @@
 
 > 최초 분석 시점에는 옛 `response_mime_type` 형식이 문제였으나 이후 수정했습니다(아래 3번 및 "최근 작업 기록" 참고).
 
+### 최근 작업 기록 (2026-11-24): Gemini Interactions API 스트리밍(`stream=True`) 전환
+
+실제 Gemini API 호출 `0`회, `.env`·`app.py`·DB·프런트엔드·모델·JSON Schema·프롬프트·`store`·45초 전체 예산·재시도/Fallback 정책 무변경.
+
+1. **구현·수정한 내용**:
+   - **`services/gemini_service.py` 스트리밍 전환**: `_AsyncSdkCaller.call()`에서 `client.aio.interactions.create(..., stream=True)`를 호출하고 `_consume_interaction_stream()`으로 SSE 이벤트를 소비합니다.
+   - **SSE 이벤트 처리 및 검증**: `step.start`/`step.delta`/`step.stop`의 step `index`와 `type`을 추적해 **`model_output` step의 `delta.type == "text"`만 순서대로 누적**합니다(`thought`, `thought_summary`, 기타 step 제외). `interaction.completed` 수신 시 `status == "requires_continuation"`은 SDK 자동 이어받기 중간 hop으로 처리해 계속 누적하고, 최종 `status == "completed"` 확인 후에만 기존 `parse_and_validate_result()`로 JSON 파싱·스키마 검증을 수행합니다. 완료 이벤트 누락, `failed`/`incomplete`/`cancelled` 상태, 잘못된 이벤트 순서, 빈 텍스트 델타는 `GeminiResponseError`로 차단합니다.
+   - **`error` 이벤트 매핑**: `_StreamErrorEventException`을 통해 SSE `error` 이벤트의 `code`(`resource_exhausted`→429, `unavailable`→503, `gateway_timeout`→504, `invalid_argument`→400 등)를 기존 예외 분류·재시도/Fallback 정책에 그대로 연결했습니다.
+   - **자원 정리·예산 유지**: `_AsyncSdkCaller.call()`의 `try/finally`에서 `_close_stream_safely()`로 `await stream.close()`를 보장하며(종료 오류가 원래 예외를 덮어쓰지 않음), 기존 `GEMINI_TIMEOUT_SECONDS = 40`, `GEMINI_CONNECT_TIMEOUT_SECONDS = 5`, `41초` 개별 하드 제한, `45초` 전체 `Deadline`이 스트림 생성·이벤트 소비·JSON 검증 전체를 감쌉니다.
+   - **진단 로그 보강**: `gemini_api_call`에 민감 정보 없이 `stream_used`, `first_event_ms`, `stream_completed_ms`, `text_delta_count`, `completed_event_received` 메타데이터를 추가했습니다.
+2. **변경된 파일과 역할**:
+   - `services/gemini_service.py`: `stream=True` 호출, `_consume_interaction_stream()`, `_close_stream_safely()`, `_StreamErrorEventException`, `_StreamMetrics` 추가 및 진단 로그 연동
+   - `tests/support.py`: `FakeAsyncStream`, `fake_sse_events()`, `fake_async_stream()` 헬퍼 추가
+   - `tests/gemini_local_server.py`: `stream=True` 요청 시 `text/event-stream` SSE 응답(`ok`, `slow_ok`, `drip`, `sse_thought`, `sse_error`, `sse_incomplete`, `sse_no_completed`) 및 `stream_flags` 추적 추가
+   - `tests/test_gemini_service.py`: 스트리밍 mock 갱신 및 `test_23_streaming_events_edge_cases_logging_and_cleanup` 추가
+   - `tests/test_gemini_deadline.py`: 스트리밍 mock 갱신 및 `test_20`/`test_21`(로컬 SSE 서버 정상·오류·미완료), `ClientLifecycleTest.test_05`(41초 하드 컷·45초 예산 취소 시 `stream.close()` 및 예외 보존) 추가
+   - `tests/test_gemini_sdk_contract.py`: `SdkStreamingContractTest` 2건 추가(`AsyncStream` SSE `thought`/텍스트 델타/완료 및 `error` 이벤트 파싱 계약 고정)
+   - `tests/test_task_create_flow.py`, `tests/test_task_create_edge_cases.py`: `_make_fake_interaction()`을 `fake_async_stream()` 반환으로 갱신
+3. **실행한 테스트와 결과**:
+   - `.venv\Scripts\python.exe -m unittest discover -s tests` (샌드박스 외부 실행): **`Ran 210 tests in 145.600s` `OK`** (실패 0건, 건너뜀 0건; 첫 전체 실행에서는 기존 기준선 Windows 시계 해상도 의존성 테스트 `DeadlineClockTest.test_01` 1건이 `0.009s` 오차로 실패했으나 재실행에서 210건 전원 통과)
+   - `git diff --check`: 오류 없음(종료 코드 `0`)
+4. **현재 확인된 문제와 미확인·남은 위험**:
+   - 실제 Gemini Live API(`gemini-3.5-flash-lite`) 및 Railway 배포 환경에서의 실제 SSE 응답 타이밍(`first_event_ms`, `stream_completed_ms`, `text_delta_count`)은 이번 작업에서 실호출 없이 Mock/로컬 서버로만 검증했습니다.
+   - 실제 서버가 `interaction.created` 이후 첫 `step.delta`까지 40초 이상 아무 이벤트도 보내지 않으면 `ReadTimeout`이 여전히 발생할 수 있으며, 전체 스트림이 41초/45초를 넘기면 기존 정책대로 `read_timeout` 또는 `budget_exceeded`로 종료됩니다.
+   - `scripts/benchmark_models.py`는 기존 동기 `client.interactions.create()` 경로를 유지했습니다(이번 운영 경로 전환 범위 밖).
+5. **다음 작업에서 진행할 항목**:
+   - Railway 재배포 후 실제 공지 분석 요청에서 `gemini_api_call`의 `stream_used=True`, `first_event_ms`, `stream_completed_ms`, `text_delta_count`, `completed_event_received` 로그 및 AI Studio Logs 대조 확인.
+
 ### 최근 작업 기록 (2026-11-24): Gemini `read` timeout 상향 (`30초 → 40초`, 전체 45초 예산 및 정책 유지)
 
 실제 Gemini API 호출 `0`회, `.env`·`app.py`·DB·프런트엔드(`task_form.js`)·재시도/Fallback 정책 무변경.

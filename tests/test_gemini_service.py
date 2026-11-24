@@ -26,15 +26,16 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from services import gemini_service  # noqa: E402
-from tests.support import IsolatedDbTestCase, app_module, fake_async_client  # noqa: E402
+from tests.support import (  # noqa: E402
+    IsolatedDbTestCase,
+    app_module,
+    fake_async_client,
+    fake_async_stream,
+)
 
 
-def _make_interaction(payload_dict: dict) -> SimpleNamespace:
-    text = json.dumps(payload_dict, ensure_ascii=False)
-    return SimpleNamespace(
-        output_text=text,
-        steps=[{"type": "model_output", "content": [{"type": "text", "text": text}]}],
-    )
+def _make_interaction(payload_dict: dict):
+    return fake_async_stream(payload_dict)
 
 
 class OffsetClock:
@@ -77,7 +78,9 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
     def test_01_normal_notice_analysis(self) -> None:
         """정상 공지 분석 결과 반환 및 Interactions API 호출 구조 검증."""
         mock_genai = fake_async_client()
-        mock_genai.aio.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        mock_genai.aio.interactions.create.side_effect = lambda **kwargs: _make_interaction(
+            SAMPLE_ANALYSIS
+        )
 
         with patch.dict(
             os.environ,
@@ -110,6 +113,8 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         # 호출별 timeout 인자는 클라이언트의 connect/read 설정을 통째로 덮어쓰므로 전달하지 않아야 함
         # (timeout은 build_http_options()의 client_args로만 지정)
         self.assertNotIn("timeout", kwargs)
+        self.assertIs(kwargs["stream"], True)
+        self.assertNotIn("store", kwargs)
         self.assertIn("Asia/Seoul", kwargs["system_instruction"])
         self.assertIn("<raw_notice>", kwargs["input"])
 
@@ -220,7 +225,9 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
     def test_07_notice_length_limit_20000(self) -> None:
         """20,000자 이하는 허용하고 20,001자 이상은 거부 (HTTP 400)."""
         mock_genai = fake_async_client()
-        mock_genai.aio.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        mock_genai.aio.interactions.create.side_effect = lambda **kwargs: _make_interaction(
+            SAMPLE_ANALYSIS
+        )
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test_key"}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -332,9 +339,9 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         """잘못된 모델 응답(비-JSON, 필수 필드 누락, 형식 불일치) 처리 (HTTP 502)."""
         mock_genai = fake_async_client()
         bad_interactions = [
-            SimpleNamespace(output_text="", steps=[]),
-            SimpleNamespace(output_text="not a json object", steps=[]),
-            SimpleNamespace(output_text="[1, 2, 3]", steps=[]),
+            fake_async_stream(""),
+            fake_async_stream("not a json object"),
+            fake_async_stream("[1, 2, 3]"),
             _make_interaction({"title": "필수 키 누락"}),
             _make_interaction({**SAMPLE_ANALYSIS, "title": "   "}),
             _make_interaction({**SAMPLE_ANALYSIS, "due_date": "2026/11/25"}),
@@ -594,7 +601,9 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         secret_key = "AIzaSySuccessSecretKey987654321"
         secret_notice = "2026년 컴퓨터알고리즘 비밀 공지 원문"
         mock_genai = fake_async_client()
-        mock_genai.aio.interactions.create.return_value = _make_interaction(SAMPLE_ANALYSIS)
+        mock_genai.aio.interactions.create.side_effect = lambda **kwargs: _make_interaction(
+            SAMPLE_ANALYSIS
+        )
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
@@ -637,7 +646,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
         # 스키마/JSON 검증 실패(GeminiResponseError)는 외부 HTTP 5xx로 오분류되지 않아야 함
         mock_genai.aio.interactions.create.side_effect = None
-        mock_genai.aio.interactions.create.return_value = SimpleNamespace(output_text="not-json", steps=[])
+        mock_genai.aio.interactions.create.return_value = fake_async_stream("not-json")
         with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_genai
         ), self.assertLogs("services.gemini_service", level=logging.INFO) as resp_err_logs:
@@ -859,7 +868,7 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
 
         # JSON 파싱/Schema 실패(GeminiResponseError) 역시 기본 차단 (1회만 호출)
         mock_bad_json = fake_async_client()
-        mock_bad_json.aio.interactions.create.return_value = SimpleNamespace(output_text="{bad json", steps=[])
+        mock_bad_json.aio.interactions.create.return_value = fake_async_stream("{bad json")
         with patch.dict(os.environ, enabled_env, clear=True), patch(
             "services.gemini_service.get_gemini_client", return_value=mock_bad_json
         ):
@@ -1179,6 +1188,201 @@ class GeminiNoticeAnalysisTest(IsolatedDbTestCase):
         self.assertIn("max_attempts=unknown", "\n".join(ext_unknown_logs.output))
         unreadable_stub.aio.aclose.assert_not_awaited()  # 주입된 client는 호출자 소유
         unreadable_stub.close.assert_not_called()
+
+    def test_23_streaming_events_edge_cases_logging_and_cleanup(self) -> None:
+        """SSE 스트리밍 누적, thought 제외, continuation, 오류/미완료/순서오류 차단, 로그 및 close() 보장 검증."""
+        import logging
+
+        full_json = json.dumps(SAMPLE_ANALYSIS, ensure_ascii=False)
+        part1, part2, part3 = full_json[:20], full_json[20:65], full_json[65:]
+        secret_key = "AIzaSySecretStreamKey9999999"
+        secret_notice = "민감한 원문 공지 데이터 SECRET_NOTICE_TOKEN"
+
+        # 1) 분할된 step.delta + thought/타 step 델타 제외 + 안전한 진단 로그 + stream.close()
+        mixed_events = [
+            SimpleNamespace(
+                event_type="interaction.created",
+                interaction=SimpleNamespace(id="i1", status="in_progress"),
+            ),
+            SimpleNamespace(
+                event_type="interaction.status_update",
+                interaction_id="i1",
+                status="in_progress",
+            ),
+            SimpleNamespace(event_type="step.start", index=0, step=SimpleNamespace(type="thought")),
+            SimpleNamespace(
+                event_type="step.delta",
+                index=0,
+                delta=SimpleNamespace(
+                    type="thought_summary",
+                    content=SimpleNamespace(type="text", text="생각 중 JSON 아님"),
+                ),
+            ),
+            SimpleNamespace(
+                event_type="step.delta",
+                index=0,
+                delta=SimpleNamespace(type="text", text="thought에 섞이면 안되는 텍스트"),
+            ),
+            SimpleNamespace(event_type="step.stop", index=0),
+            SimpleNamespace(event_type="step.start", index=1, step=SimpleNamespace(type="model_output")),
+            SimpleNamespace(event_type="step.delta", index=1, delta=SimpleNamespace(type="text", text=part1)),
+            SimpleNamespace(event_type="step.delta", index=1, delta=SimpleNamespace(type="text", text=part2)),
+            SimpleNamespace(event_type="step.delta", index=1, delta=SimpleNamespace(type="text", text=part3)),
+            SimpleNamespace(event_type="step.stop", index=1),
+            SimpleNamespace(
+                event_type="interaction.completed",
+                interaction=SimpleNamespace(id="i1", status="completed"),
+            ),
+        ]
+        stream_ok = fake_async_stream(events=mixed_events)
+        client_ok = fake_async_client()
+        client_ok.aio.interactions.create.return_value = stream_ok
+        with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=client_ok
+        ), self.assertLogs("services.gemini_service", level=logging.INFO) as ok_logs:
+            out = gemini_service.analyze_notice(secret_notice)
+        self.assertEqual(out, SAMPLE_ANALYSIS)
+        self.assertTrue(stream_ok.closed)
+        self.assertEqual(stream_ok.close_calls, 1)
+        ok_log_text = "\n".join(ok_logs.output)
+        self.assertIn("stream_used=True", ok_log_text)
+        self.assertIn("text_delta_count=3", ok_log_text)
+        self.assertIn("completed_event_received=True", ok_log_text)
+        self.assertIn("first_event_ms=", ok_log_text)
+        self.assertIn("stream_completed_ms=", ok_log_text)
+        self.assertNotIn(secret_key, ok_log_text)
+        self.assertNotIn("SECRET_NOTICE_TOKEN", ok_log_text)
+        self.assertNotIn(SAMPLE_ANALYSIS["title"], ok_log_text)
+
+        # 2) requires_continuation 중간 hop 이후 다음 hop 텍스트 정상 결합
+        cont_events = [
+            SimpleNamespace(event_type="step.start", index=0, step=SimpleNamespace(type="model_output")),
+            SimpleNamespace(event_type="step.delta", index=0, delta=SimpleNamespace(type="text", text=part1)),
+            SimpleNamespace(event_type="step.stop", index=0),
+            SimpleNamespace(
+                event_type="interaction.completed",
+                interaction=SimpleNamespace(id="hop1", status="requires_continuation"),
+            ),
+            SimpleNamespace(
+                event_type="interaction.created",
+                interaction=SimpleNamespace(id="hop2", status="in_progress"),
+            ),
+            SimpleNamespace(event_type="step.start", index=0, step=SimpleNamespace(type="model_output")),
+            SimpleNamespace(event_type="step.delta", index=0, delta=SimpleNamespace(type="text", text=part2 + part3)),
+            SimpleNamespace(event_type="step.stop", index=0),
+            SimpleNamespace(
+                event_type="interaction.completed",
+                interaction=SimpleNamespace(id="hop2", status="completed"),
+            ),
+        ]
+        cont_stream = fake_async_stream(events=cont_events)
+        client_cont = fake_async_client()
+        client_cont.aio.interactions.create.return_value = cont_stream
+        with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}, clear=True), patch(
+            "services.gemini_service.get_gemini_client", return_value=client_cont
+        ):
+            self.assertEqual(gemini_service.analyze_notice("공지"), SAMPLE_ANALYSIS)
+        self.assertTrue(cont_stream.closed)
+
+        # 3) error 이벤트 → 기존 예외 분류 및 재시도 정책 호환 (close 오류에도 원래 예외 보존)
+        for err_code, expected_cls, expected_calls in (
+            ("resource_exhausted", gemini_service.GeminiRateLimitError, 1),
+            ("unavailable", gemini_service.GeminiServiceUnavailableError, 2),
+            ("gateway_timeout", gemini_service.GeminiTimeoutError, 2),
+            ("invalid_argument", gemini_service.GeminiAPIError, 1),
+            ("unknown_code", gemini_service.GeminiAPIError, 1),
+        ):
+            with self.subTest(sse_error_code=err_code):
+                streams = []
+
+                def make_err_stream(**kwargs):
+                    s = fake_async_stream(
+                        events=[
+                            SimpleNamespace(
+                                event_type="error",
+                                error=SimpleNamespace(code=err_code, message="err"),
+                            )
+                        ],
+                        close_error=RuntimeError("close boom"),
+                    )
+                    streams.append(s)
+                    return s
+
+                client_err = fake_async_client()
+                client_err.aio.interactions.create.side_effect = make_err_stream
+                with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}, clear=True), patch(
+                    "services.gemini_service.get_gemini_client", return_value=client_err
+                ):
+                    with self.assertRaises(expected_cls):
+                        gemini_service.analyze_notice("공지")
+                self.assertEqual(client_err.aio.interactions.create.call_count, expected_calls)
+                self.assertTrue(all(s.closed for s in streams))
+
+        # 4) 비정상 완료 상태 / 완료 이벤트 누락 / 부분 JSON / 잘못된 이벤트 순서 / 빈 텍스트 델타
+        invalid_streams = [
+            ("no_completed", fake_async_stream(SAMPLE_ANALYSIS, include_completed=False)),
+            ("status_failed", fake_async_stream(SAMPLE_ANALYSIS, status="failed")),
+            ("status_incomplete", fake_async_stream(SAMPLE_ANALYSIS, status="incomplete")),
+            ("status_cancelled", fake_async_stream(SAMPLE_ANALYSIS, status="cancelled")),
+            ("truncated_json_completed", fake_async_stream(part1)),
+            ("truncated_json_no_completed", fake_async_stream(part1, include_completed=False)),
+            ("empty_text_deltas", fake_async_stream(chunks=[])),
+            (
+                "delta_before_start",
+                fake_async_stream(
+                    events=[
+                        SimpleNamespace(
+                            event_type="step.delta",
+                            index=0,
+                            delta=SimpleNamespace(type="text", text=full_json),
+                        )
+                    ]
+                ),
+            ),
+            (
+                "stop_without_start",
+                fake_async_stream(events=[SimpleNamespace(event_type="step.stop", index=0)]),
+            ),
+            (
+                "completed_with_open_step",
+                fake_async_stream(
+                    events=[
+                        SimpleNamespace(event_type="step.start", index=0, step=SimpleNamespace(type="model_output")),
+                        SimpleNamespace(event_type="step.delta", index=0, delta=SimpleNamespace(type="text", text=full_json)),
+                        SimpleNamespace(
+                            event_type="interaction.completed",
+                            interaction=SimpleNamespace(id="i2", status="completed"),
+                        ),
+                    ]
+                ),
+            ),
+            (
+                "delta_after_completed",
+                fake_async_stream(
+                    events=[
+                        SimpleNamespace(event_type="step.start", index=0, step=SimpleNamespace(type="model_output")),
+                        SimpleNamespace(event_type="step.delta", index=0, delta=SimpleNamespace(type="text", text=full_json)),
+                        SimpleNamespace(event_type="step.stop", index=0),
+                        SimpleNamespace(
+                            event_type="interaction.completed",
+                            interaction=SimpleNamespace(id="i3", status="completed"),
+                        ),
+                        SimpleNamespace(event_type="step.start", index=1, step=SimpleNamespace(type="model_output")),
+                    ]
+                ),
+            ),
+        ]
+        for label, bad_stream in invalid_streams:
+            with self.subTest(invalid_stream=label):
+                client_bad = fake_async_client()
+                client_bad.aio.interactions.create.return_value = bad_stream
+                with patch.dict(os.environ, {"GEMINI_API_KEY": secret_key}, clear=True), patch(
+                    "services.gemini_service.get_gemini_client", return_value=client_bad
+                ):
+                    with self.assertRaises(gemini_service.GeminiResponseError):
+                        gemini_service.analyze_notice("공지")
+                self.assertTrue(bad_stream.closed)
+                self.assertEqual(client_bad.aio.interactions.create.call_count, 1)
 
 
 class TaskCrudRegressionTest(IsolatedDbTestCase):

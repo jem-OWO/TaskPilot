@@ -12,6 +12,7 @@ import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+import inspect
 import json
 import logging
 import math
@@ -268,6 +269,40 @@ class AttemptHardLimitReadTimeout(TimeoutError):
     클래스 이름에 ``ReadTimeout``을 포함해 기존 분류(`classify_gemini_error`)가 ReadTimeout 범주로 취급하도록
     의도한 것입니다(응답이 조금씩 도착하는 drip 응답 포함). Fallback은 기본 차단이며 `on_read_timeout` opt-in 때만 허용됩니다.
     """
+
+
+_STREAM_ERROR_CODE_STATUS: dict[str, int] = {
+    "invalid_argument": 400,
+    "bad_request": 400,
+    "unauthenticated": 401,
+    "permission_denied": 403,
+    "not_found": 404,
+    "request_timeout": 408,
+    "resource_exhausted": 429,
+    "rate_limit": 429,
+    "rate_limit_exceeded": 429,
+    "too_many_requests": 429,
+    "quota_exceeded": 429,
+    "internal": 500,
+    "internal_error": 500,
+    "bad_gateway": 502,
+    "unavailable": 503,
+    "service_unavailable": 503,
+    "overloaded": 503,
+    "gateway_timeout": 504,
+    "deadline_exceeded": 504,
+}
+
+
+class _StreamErrorEventException(Exception):
+    """Interactions SSE `error` 이벤트를 기존 예외 분류 체계에 연결하는 내부 예외."""
+
+    def __init__(self, code: Optional[str], message: Optional[str]) -> None:
+        normalized_code = str(code).strip().lower() if isinstance(code, str) and code.strip() else None
+        self.code = normalized_code
+        self.status_code = _STREAM_ERROR_CODE_STATUS.get(normalized_code or "")
+        safe_message = str(message).strip() if isinstance(message, str) and message.strip() else "stream error"
+        super().__init__(f"SSE error event (code={normalized_code or 'unknown'}): {safe_message}")
 
 
 def get_seoul_timezone() -> timezone | ZoneInfo:
@@ -966,6 +1001,136 @@ class _RunState:
 
 
 @dataclass
+class _StreamMetrics:
+    """진단 로그용 SSE 스트림 메타데이터(원문·응답 본문 등 민감 정보 비포함)."""
+
+    stream_used: bool = True
+    first_event_ms: Optional[float] = None
+    stream_completed_ms: Optional[float] = None
+    text_delta_count: int = 0
+    completed_event_received: bool = False
+
+    def as_log_fields(self) -> dict[str, Any]:
+        return {
+            "stream_used": self.stream_used,
+            "first_event_ms": "none" if self.first_event_ms is None else self.first_event_ms,
+            "stream_completed_ms": (
+                "none" if self.stream_completed_ms is None else self.stream_completed_ms
+            ),
+            "text_delta_count": self.text_delta_count,
+            "completed_event_received": self.completed_event_received,
+        }
+
+
+def _event_field(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+async def _close_stream_safely(stream: Any) -> None:
+    """스트림을 안전하게 닫되, 종료 오류가 원래 예외를 덮어쓰지 않도록 방어합니다."""
+    close_fn = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+    if not callable(close_fn):
+        return
+    try:
+        result = close_fn()
+        if inspect.isawaitable(result):
+            await asyncio.wait_for(result, timeout=GEMINI_CLIENT_CLOSE_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - 원래 예외를 덮어쓰지 않음
+        logger.debug("gemini stream close failed: %s", exc.__class__.__name__)
+
+
+async def _consume_interaction_stream(
+    stream: Any,
+    *,
+    attempt_start: float,
+    clock: Callable[[], float],
+    metrics: _StreamMetrics,
+) -> str:
+    """Interactions API SSE 스트림을 소비해 `model_output` 텍스트만 누적하고 완료를 검증합니다."""
+    if not hasattr(stream, "__aiter__"):
+        raise GeminiResponseError("AI 분석 스트림 응답 형식이 올바르지 않습니다.")
+
+    text_parts: list[str] = []
+    step_types: dict[int, str] = {}
+    open_steps: set[int] = set()
+
+    async for event in stream:
+        if metrics.first_event_ms is None:
+            metrics.first_event_ms = round(max(clock() - attempt_start, 0.0) * 1000, 1)
+
+        event_type = _event_field(event, "event_type")
+
+        if event_type == "error":
+            err_obj = _event_field(event, "error")
+            raise _StreamErrorEventException(
+                _event_field(err_obj, "code"),
+                _event_field(err_obj, "message"),
+            )
+
+        if metrics.completed_event_received:
+            raise GeminiResponseError("AI 스트림 완료 이벤트 이후 추가 이벤트가 수신되었습니다.")
+
+        if event_type in ("interaction.created", "interaction.status_update"):
+            continue
+
+        if event_type == "step.start":
+            index = _event_field(event, "index")
+            step = _event_field(event, "step")
+            step_type = _event_field(step, "type")
+            if not isinstance(index, int) or isinstance(index, bool) or index in open_steps:
+                raise GeminiResponseError("AI 스트림의 step.start 이벤트 순서가 올바르지 않습니다.")
+            step_types[index] = str(step_type) if step_type is not None else ""
+            open_steps.add(index)
+            continue
+
+        if event_type == "step.delta":
+            index = _event_field(event, "index")
+            if not isinstance(index, int) or isinstance(index, bool) or index not in open_steps:
+                raise GeminiResponseError("AI 스트림의 step.delta 이벤트 순서가 올바르지 않습니다.")
+            if step_types.get(index) != "model_output":
+                continue
+            delta = _event_field(event, "delta")
+            if _event_field(delta, "type") == "text":
+                chunk = _event_field(delta, "text")
+                if isinstance(chunk, str):
+                    text_parts.append(chunk)
+                    metrics.text_delta_count += 1
+            continue
+
+        if event_type == "step.stop":
+            index = _event_field(event, "index")
+            if not isinstance(index, int) or isinstance(index, bool) or index not in open_steps:
+                raise GeminiResponseError("AI 스트림의 step.stop 이벤트 순서가 올바르지 않습니다.")
+            open_steps.remove(index)
+            continue
+
+        if event_type == "interaction.completed":
+            if open_steps:
+                raise GeminiResponseError("AI 스트림의 step이 종료되기 전에 완료 이벤트가 수신되었습니다.")
+            interaction = _event_field(event, "interaction")
+            status = _event_field(interaction, "status")
+            if status == "requires_continuation":
+                # SDK 자동 이어받기(wrap_async_stream_continuation)의 중간 hop: 다음 hop 이벤트를 계속 누적
+                step_types.clear()
+                open_steps.clear()
+                continue
+            metrics.completed_event_received = True
+            metrics.stream_completed_ms = round(max(clock() - attempt_start, 0.0) * 1000, 1)
+            if status != "completed":
+                raise GeminiResponseError(
+                    f"AI 분석 스트림이 정상 완료되지 않았습니다 (status={status or 'unknown'})."
+                )
+            continue
+
+    if not metrics.completed_event_received:
+        raise GeminiResponseError("AI 분석 스트림이 완료 이벤트 없이 종료되었습니다.")
+
+    return "".join(text_parts).strip()
+
+
+@dataclass
 class _NextAttempt:
     """실패한 시도 뒤의 다음 행동 결정 (순수 데이터)."""
 
@@ -1206,19 +1371,30 @@ class _AsyncSdkCaller:
         system_instruction: str,
         response_format: dict[str, Any],
         hard_limit: Optional[float],
-    ) -> Any:
+        attempt_start: float,
+        clock: Callable[[], float],
+        metrics: _StreamMetrics,
+    ) -> str:
         client = self.ensure_client()
         timeout_cm: Any = (
             asyncio.timeout(hard_limit) if hard_limit is not None else contextlib.nullcontext()
         )
+        stream: Any = None
         try:
             async with timeout_cm:
                 # 주의: `timeout=` 인자를 넘기면 클라이언트의 connect/read 설정이 통째로 덮어써집니다.
-                return await client.aio.interactions.create(
+                stream = await client.aio.interactions.create(
                     model=model,
                     input=analysis_input,
                     system_instruction=system_instruction,
                     response_format=response_format,
+                    stream=True,
+                )
+                return await _consume_interaction_stream(
+                    stream,
+                    attempt_start=attempt_start,
+                    clock=clock,
+                    metrics=metrics,
                 )
         except TimeoutError as exc:
             if hard_limit is not None and timeout_cm.expired():
@@ -1226,6 +1402,9 @@ class _AsyncSdkCaller:
                     f"Gemini 호출이 개별 호출 상한({hard_limit:.1f}초)을 초과했습니다."
                 ) from exc
             raise
+        finally:
+            if stream is not None:
+                await _close_stream_safely(stream)
 
     async def aclose(self) -> None:
         """내부에서 생성한 클라이언트(비동기·동기)를 종료합니다. 종료 지연이 응답을 막지 않도록 상한을 둡니다."""
@@ -1290,6 +1469,8 @@ async def _run_attempts(
             attempt_limit_s="none" if hard_limit is None else round(hard_limit, 2),
         )
 
+        stream_metrics = _StreamMetrics()
+
         def log_budget_exceeded(original_exception: str) -> None:
             _safe_log_gemini_diagnostic(
                 logging.WARNING,
@@ -1302,6 +1483,7 @@ async def _run_attempts(
                 final_exception="GeminiBudgetExceededError",
                 original_exception=original_exception,
                 http_status="none",
+                **stream_metrics.as_log_fields(),
                 **common_fields,
             )
 
@@ -1318,14 +1500,16 @@ async def _run_attempts(
                 # SDK 호출을 시작하지 않고(attempts에 포함하지 않음) 즉시 예산 초과로 종료한다.
                 raise _budget_error(state, deadline)
             state.attempts = attempt_no
-            interaction = await caller.call(
+            response_text = await caller.call(
                 model_name,
                 analysis_input=analysis_input,
                 system_instruction=system_instruction,
                 response_format=response_format,
                 hard_limit=hard_limit,
+                attempt_start=attempt_start,
+                clock=deadline.clock,
+                metrics=stream_metrics,
             )
-            response_text = _extract_interaction_text(interaction)
             parsed = parse_and_validate_result(response_text)
         except asyncio.CancelledError:
             # 전체 Deadline 백스톱(asyncio.timeout_at) 만료 등으로 취소됨: 진단 로그만 남기고 취소를 그대로 전파
@@ -1378,6 +1562,7 @@ async def _run_attempts(
                 original_exception=exc.__class__.__name__,
                 cause_exception=cause.__class__.__name__ if cause is not None else "none",
                 http_status=http_status if http_status is not None else "none",
+                **stream_metrics.as_log_fields(),
                 **common_fields,
             )
 
@@ -1402,6 +1587,7 @@ async def _run_attempts(
                 error_category="none",
                 attempts_total=attempt_no,
                 elapsed_total_s=round(deadline.elapsed(), 3),
+                **stream_metrics.as_log_fields(),
                 **common_fields,
             )
             return parsed

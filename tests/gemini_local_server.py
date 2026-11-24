@@ -33,6 +33,92 @@ def interaction_body(text: str) -> bytes:
     ).encode("utf-8")
 
 
+def _sse_frame(event_type: str, payload: dict) -> bytes:
+    data = json.dumps(payload, ensure_ascii=False)
+    return f"event: {event_type}\ndata: {data}\n\n".encode("utf-8")
+
+
+def sse_interaction_frames(
+    text: str,
+    *,
+    chunk_count: int = 2,
+    include_thought: bool = False,
+    status: str = "completed",
+    include_completed: bool = True,
+) -> list[bytes]:
+    frames: list[bytes] = [
+        _sse_frame(
+            "interaction.created",
+            {
+                "event_type": "interaction.created",
+                "interaction": {"id": "local-interaction", "status": "in_progress"},
+            },
+        )
+    ]
+    step_index = 0
+    if include_thought:
+        frames.append(
+            _sse_frame(
+                "step.start",
+                {"event_type": "step.start", "index": step_index, "step": {"type": "thought"}},
+            )
+        )
+        frames.append(
+            _sse_frame(
+                "step.delta",
+                {
+                    "event_type": "step.delta",
+                    "index": step_index,
+                    "delta": {
+                        "type": "thought_summary",
+                        "content": {"type": "text", "text": "thinking..."},
+                    },
+                },
+            )
+        )
+        frames.append(
+            _sse_frame("step.stop", {"event_type": "step.stop", "index": step_index})
+        )
+        step_index += 1
+
+    frames.append(
+        _sse_frame(
+            "step.start",
+            {"event_type": "step.start", "index": step_index, "step": {"type": "model_output"}},
+        )
+    )
+    if text:
+        n_chunks = max(1, min(chunk_count, len(text)))
+        step = max(len(text) // n_chunks, 1)
+        pos = 0
+        while pos < len(text):
+            piece = text[pos : pos + step]
+            pos += step
+            frames.append(
+                _sse_frame(
+                    "step.delta",
+                    {
+                        "event_type": "step.delta",
+                        "index": step_index,
+                        "delta": {"type": "text", "text": piece},
+                    },
+                )
+            )
+    frames.append(_sse_frame("step.stop", {"event_type": "step.stop", "index": step_index}))
+
+    if include_completed:
+        frames.append(
+            _sse_frame(
+                "interaction.completed",
+                {
+                    "event_type": "interaction.completed",
+                    "interaction": {"id": "local-interaction", "status": status},
+                },
+            )
+        )
+    return frames
+
+
 class LocalGeminiServer:
     """스크립트 기반 로컬 서버. ``with LocalGeminiServer([...]) as srv:`` 로 사용합니다."""
 
@@ -41,6 +127,7 @@ class LocalGeminiServer:
         self.ok_text = ok_text
         self.calls = 0
         self.models: list = []  # 요청 본문에서 읽은 model 값(호출 순서)
+        self.stream_flags: list[bool] = []  # 요청 본문에서 읽은 stream 여부(호출 순서)
         self.call_times: list[float] = []
         # 호출 번호(1부터) -> 요청 수신 후 클라이언트 연결 종료를 감지하기까지 걸린 시간(초)
         self.disconnect_after: dict[int, float] = {}
@@ -62,10 +149,13 @@ class LocalGeminiServer:
             def do_POST(self) -> None:
                 raw = self.rfile.read(int(self.headers.get("content-length", 0)))
                 try:
-                    outer.models.append(json.loads(raw or b"{}").get("model"))
+                    body_json = json.loads(raw or b"{}")
                 except (ValueError, AttributeError):
-                    outer.models.append(None)
-                outer._respond(self)
+                    body_json = {}
+                is_stream = bool(body_json.get("stream")) if isinstance(body_json, dict) else False
+                outer.models.append(body_json.get("model") if isinstance(body_json, dict) else None)
+                outer.stream_flags.append(is_stream)
+                outer._respond(self, is_stream=is_stream)
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
@@ -119,11 +209,35 @@ class LocalGeminiServer:
         handler.end_headers()
         handler.wfile.write(body)
 
-    def _respond(self, handler: BaseHTTPRequestHandler) -> None:
+    def _send_sse(
+        self,
+        handler: BaseHTTPRequestHandler,
+        idx: int,
+        frames: list[bytes],
+        *,
+        gap_s: float = 0.0,
+    ) -> None:
+        handler.send_response(200)
+        handler.send_header("content-type", "text/event-stream")
+        handler.send_header("cache-control", "no-cache")
+        handler.send_header("connection", "close")
+        handler.end_headers()
+        handler.close_connection = True
+        for i, frame in enumerate(frames):
+            handler.wfile.write(frame)
+            handler.wfile.flush()
+            if gap_s > 0 and i < len(frames) - 1:
+                if self._wait_watching_disconnect(handler, idx, gap_s):
+                    return
+
+    def _respond(self, handler: BaseHTTPRequestHandler, *, is_stream: bool = False) -> None:
         idx, action = self._next_action()
         name, _, rest = action.partition(":")
         if name == "ok":
-            self._send(handler, 200, interaction_body(self.ok_text))
+            if is_stream:
+                self._send_sse(handler, idx, sse_interaction_frames(self.ok_text))
+            else:
+                self._send(handler, 200, interaction_body(self.ok_text))
         elif name.split("_")[0].isdigit():
             status = int(name.split("_")[0])
             headers = {}
@@ -139,22 +253,67 @@ class LocalGeminiServer:
             self._wait_watching_disconnect(handler, idx, float(rest))
         elif name == "slow_ok":
             if not self._wait_watching_disconnect(handler, idx, float(rest)):
-                self._send(handler, 200, interaction_body(self.ok_text))
+                if is_stream:
+                    self._send_sse(handler, idx, sse_interaction_frames(self.ok_text))
+                else:
+                    self._send(handler, 200, interaction_body(self.ok_text))
         elif name == "drip":
             total_s, gap_s = (float(x) for x in rest.split(":"))
-            body = interaction_body(self.ok_text)
-            handler.send_response(200)
-            handler.send_header("content-type", "application/json")
-            handler.send_header("content-length", str(len(body)))
-            handler.end_headers()
-            chunks = max(int(total_s / gap_s), 1)
-            step = max(len(body) // chunks, 1)
-            sent = 0
-            while sent < len(body):
-                handler.wfile.write(body[sent:sent + step])
-                handler.wfile.flush()
-                sent += step
-                if sent < len(body) and self._wait_watching_disconnect(handler, idx, gap_s):
-                    return
+            if is_stream:
+                chunks = max(int(total_s / gap_s), 2)
+                frames = sse_interaction_frames(self.ok_text, chunk_count=chunks)
+                self._send_sse(handler, idx, frames, gap_s=gap_s)
+            else:
+                body = interaction_body(self.ok_text)
+                handler.send_response(200)
+                handler.send_header("content-type", "application/json")
+                handler.send_header("content-length", str(len(body)))
+                handler.end_headers()
+                chunks = max(int(total_s / gap_s), 1)
+                step = max(len(body) // chunks, 1)
+                sent = 0
+                while sent < len(body):
+                    handler.wfile.write(body[sent:sent + step])
+                    handler.wfile.flush()
+                    sent += step
+                    if sent < len(body) and self._wait_watching_disconnect(handler, idx, gap_s):
+                        return
+        elif name == "sse_thought":
+            self._send_sse(
+                handler,
+                idx,
+                sse_interaction_frames(self.ok_text, chunk_count=3, include_thought=True),
+            )
+        elif name == "sse_error":
+            err_code = rest or "unavailable"
+            frames = [
+                _sse_frame(
+                    "interaction.created",
+                    {
+                        "event_type": "interaction.created",
+                        "interaction": {"id": "local-interaction", "status": "in_progress"},
+                    },
+                ),
+                _sse_frame(
+                    "error",
+                    {
+                        "event_type": "error",
+                        "error": {"code": err_code, "message": "mock sse error"},
+                    },
+                ),
+            ]
+            self._send_sse(handler, idx, frames)
+        elif name == "sse_incomplete":
+            self._send_sse(
+                handler,
+                idx,
+                sse_interaction_frames(self.ok_text, status=rest or "incomplete"),
+            )
+        elif name == "sse_no_completed":
+            self._send_sse(
+                handler,
+                idx,
+                sse_interaction_frames(self.ok_text, include_completed=False),
+            )
         else:  # pragma: no cover
             raise ValueError(f"unknown action: {action}")

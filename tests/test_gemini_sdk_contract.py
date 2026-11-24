@@ -219,5 +219,65 @@ class SdkSyncAsyncClassificationParityTest(unittest.TestCase):
                 self.assertEqual(self._describe(sync_exc), self._describe(async_exc))
 
 
+class SdkStreamingContractTest(unittest.TestCase):
+    """google-genai AsyncStream + SSE 이벤트(step.delta / interaction.completed / error) 계약을 고정합니다."""
+
+    def test_01_async_stream_parses_thought_text_deltas_and_completed(self) -> None:
+        payload = '{"title":"과제","course_name":null,"due_date":null,"due_time":null,"requirements":[],"uncertain_fields":[]}'
+        with LocalGeminiServer(["sse_thought"], ok_text=payload) as srv:
+            async def go():
+                client = _client(srv.url)
+                events = []
+                try:
+                    async with client.aio:
+                        stream = await client.aio.interactions.create(
+                            model="m",
+                            input="x",
+                            response_format=gs.build_response_format(),
+                            stream=True,
+                        )
+                        try:
+                            async for ev in stream:
+                                events.append(ev)
+                        finally:
+                            await stream.close()
+                finally:
+                    client.close()
+                return events
+
+            events = asyncio.run(go())
+        self.assertEqual(srv.stream_flags, [True])
+        event_types = [getattr(ev, "event_type", None) for ev in events]
+        self.assertIn("interaction.created", event_types)
+        self.assertIn("step.start", event_types)
+        self.assertIn("step.delta", event_types)
+        self.assertIn("step.stop", event_types)
+        self.assertIn("interaction.completed", event_types)
+
+    def test_02_async_stream_parses_sse_error_event(self) -> None:
+        with LocalGeminiServer(["sse_error:gateway_timeout"]) as srv:
+            async def go():
+                client = _client(srv.url)
+                events = []
+                try:
+                    async with client.aio:
+                        stream = await client.aio.interactions.create(
+                            model="m", input="x", stream=True
+                        )
+                        try:
+                            async for ev in stream:
+                                events.append(ev)
+                        finally:
+                            await stream.close()
+                finally:
+                    client.close()
+                return events
+
+            events = asyncio.run(go())
+        err_events = [ev for ev in events if getattr(ev, "event_type", None) == "error"]
+        self.assertEqual(len(err_events), 1)
+        self.assertEqual(getattr(getattr(err_events[0], "error", None), "code", None), "gateway_timeout")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
